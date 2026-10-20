@@ -88,14 +88,6 @@ public class BackupTaskService : IBackupTaskService
 
     private static readonly UploadStatus[] ActiveUploadStatuses = UploadSessionStatuses.InFlight;
 
-    /// <summary>
-    /// B5/B4：最近预检状态里"不算问题"的取值——通过、没有新备份、还没扫描过（含从未扫描）。
-    /// 待办页与 GetListAsync(OnlyProblematic) 共用同一份判定，不再各写一份（此前浏览器里
-    /// 用黑名单 ['failed','failure','error']，漏掉了 path_not_found / required_file_missing 等）。
-    /// </summary>
-    internal static readonly PrecheckStatus[] OkPrecheckStatuses =
-        [PrecheckStatus.Passed, PrecheckStatus.NoNewBackup, PrecheckStatus.NotScanned];
-
     private readonly AppDbContext _db;
     private readonly ICommandDispatcher _commands;
     private readonly ICurrentContext _context;
@@ -532,13 +524,7 @@ public class BackupTaskService : IBackupTaskService
 
         if (query.OnlyProblematic is true)
         {
-            var now = DateTime.UtcNow;
-            var scanStaleCutoff = now.AddHours(-24);
-            var successStaleCutoff = now.AddDays(-3);
-            tasks = tasks.Where(t => t.Enabled && (
-                (t.LastPrecheckStatus != null && !OkPrecheckStatuses.Contains(t.LastPrecheckStatus.Value))
-                || (t.LastScanAt != null && t.LastScanAt < scanStaleCutoff
-                    && (t.LastSuccessAt == null || t.LastSuccessAt < successStaleCutoff))));
+            tasks = tasks.Where(BackupTaskTodoRules.ProblematicTaskPredicate);
         }
 
         var totalCount = await tasks.LongCountAsync(ct);

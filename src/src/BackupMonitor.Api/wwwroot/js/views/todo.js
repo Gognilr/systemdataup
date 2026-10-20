@@ -49,6 +49,8 @@ LOADERS.todo = async function () {
   const clients = items(summary.pendingApprovalClients);
   const clientsCount = count(summary.pendingApprovalClients);
   const problematicTasks = items(summary.problematicTasks);
+  const missedBackups = items(summary.missedBackups);
+  const missedBackupsCount = count(summary.missedBackups);
   const restores = items(summary.readyRestores);
   const alerts = items(summary.criticalAlerts);
   const alertsCount = count(summary.criticalAlerts);
@@ -58,8 +60,8 @@ LOADERS.todo = async function () {
   // 之前 recentAutoEnrollments 渲染进列表却没算进总数导致横幅显示矛盾（P2-12）的问题
   // 服务端聚合天然不会再发生：每一段都是"count + 同一批 items"。
   const totalCount = clientsCount + count(summary.problematicTasks)
-    + count(summary.readyRestores) + alertsCount + count(summary.recentAutoEnrollments);
-  const checkedAt = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    + missedBackupsCount + count(summary.readyRestores) + alertsCount + count(summary.recentAutoEnrollments);
+  const updatedAt = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
   const parts = [];
   // 待办页的价值在于「在这里做完」：等待审批的机器逐台列出来就地审批，
   // 而不是聚合成一行再把人踢回客户端列表自己找一遍。
@@ -74,11 +76,26 @@ LOADERS.todo = async function () {
       { text: '确认', kind: 'act', view: 'clients', name: 'confirm-enrollment', id: client.id, afterLoader: 'todo' }]));
   }
   for (const task of problematicTasks) {
-        const reason = task.lastPrecheckStatus ? `上次检查：${esc(L.precheck[task.lastPrecheckStatus] || task.lastPrecheckStatus)}` : `最近成功：${relTime(task.lastSuccessAt)}`;
-        parts.push(todoItem('▲', 'danger', `任务「${esc(task.name)}」需要检查`, `${esc(task.clientHostname || '')} · ${reason}`, { text: '查看', kind: 'navigate', hash: `#/tasks/${task.id}` }));
+        const reason = L.precheck[task.lastPrecheckStatus] || task.lastPrecheckStatus || '预检异常';
+        const scanAt = task.lastScanAt ? relTime(task.lastScanAt) : '无扫描记录';
+        const successAt = task.lastSuccessAt ? relTime(task.lastSuccessAt) : '无成功备份记录';
+        parts.push(todoItem('▲', 'danger', `任务「${esc(task.name)}」预检异常`, `${esc(task.clientHostname || '')} · ${esc(reason)} · 最近扫描：${scanAt} · 最近成功：${successAt}`,
+          [{ text: '查看', kind: 'navigate', hash: `#/tasks/${task.id}` },
+            { text: '编辑任务', kind: 'act', view: 'tasks', name: 'edit', id: task.id }]));
   }
   if (count(summary.problematicTasks) > problematicTasks.length) {
         parts.push(todoItem('▲', 'danger', `还有 ${count(summary.problematicTasks) - problematicTasks.length} 个任务需要检查`, '这里只显示最近的一批，其余请到任务列表查看。', { text: '查看全部', kind: 'navigate', hash: '#/tasks' }));
+  }
+  for (const alert of missedBackups) {
+        const actions = [];
+        if (alert.taskId) actions.push({ text: '查看任务', kind: 'navigate', hash: `#/tasks/${alert.taskId}` });
+        actions.push({ text: '告警详情', kind: 'act', view: 'alerts', name: 'detail', id: alert.id });
+        parts.push(todoItem('▲', 'danger', `备份未按计划完成：${esc(alert.taskName || alert.title)}`,
+          `${esc(alert.clientHostname || '—')} · ${esc(alert.message || '已超过计划和宽限期仍未记录成功备份')} · 最近发生：${relTime(alert.lastOccurredAt)}`,
+          actions));
+  }
+  if (missedBackupsCount > missedBackups.length) {
+        parts.push(todoItem('▲', 'danger', `还有 ${missedBackupsCount - missedBackups.length} 项备份未按计划完成`, '这里只显示最近的一批，其余请到告警页查看。', { text: '查看告警', kind: 'navigate', hash: '#/alerts' }));
   }
   for (const restore of restores) {
         parts.push(todoItem('○', 'wait', `恢复请求 ${esc(restore.backupSetCode || String(restore.id).slice(0, 8))} 等待签发`, `请求人：${esc(restore.requestedByName || '—')} · ${relTime(restore.requestedAt)}`, { text: '签发', kind: 'act', view: 'restores', name: 'token', id: restore.id, afterLoader: 'todo' }));
@@ -99,7 +116,7 @@ LOADERS.todo = async function () {
   const batchConfirm = recentAutoEnrollments.length > 1
     ? `<button data-ui-action="act" data-view="todo" data-action="confirm-enrollments" data-id="${esc(recentAutoEnrollments.map(c => c.id).join(','))}" data-after-loader="todo">确认全部登记（${recentAutoEnrollments.length} 台）</button>`
     : '';
-    wrap.innerHTML = `<div class="todo-toolbar"><div><h2>待办</h2><p class="text-muted">把等待决定的事项集中在这里，处理后会从队列移除。</p></div><div style="display:flex;gap:8px">${batchApprove}${batchConfirm}<button data-ui-action="loader" data-loader="todo">重新检查</button></div></div><div class="todo-summary ${totalCount ? 'has-work' : 'is-clear'}"><span class="todo-summary-icon" aria-hidden="true">${totalCount ? '!' : '✓'}</span><strong>${totalCount ? `${totalCount} 项需要处理` : '没有待处理事项'}</strong><span>最后检查 ${checkedAt}</span></div><section class="todo-list" aria-label="待办事项">${parts.join('') || emptyState('ok', { title: '没有待处理事项', sub: `最后检查 ${checkedAt}` })}</section>`;
+    wrap.innerHTML = `<div class="todo-toolbar"><div><h2>待办</h2><p class="text-muted">把等待决定的事项集中在这里，处理后会从队列移除。</p></div><div style="display:flex;gap:8px">${batchApprove}${batchConfirm}<button data-ui-action="loader" data-loader="todo">刷新列表</button></div></div><div class="todo-summary ${totalCount ? 'has-work' : 'is-clear'}"><span class="todo-summary-icon" aria-hidden="true">${totalCount ? '!' : '✓'}</span><strong>${totalCount ? `${totalCount} 项需要处理` : '没有待处理事项'}</strong><span>列表更新时间 ${updatedAt}</span></div><section class="todo-list" aria-label="待办事项">${parts.join('') || emptyState('ok', { title: '没有待处理事项', sub: `列表更新时间 ${updatedAt}` })}</section>`;
   schedulePoll('todo', LOADERS.todo, POLL_MS);
 };
 

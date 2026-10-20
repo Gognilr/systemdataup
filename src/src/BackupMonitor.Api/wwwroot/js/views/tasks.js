@@ -609,6 +609,7 @@ export async function openTaskDrawer(id, viaNav = false) {
       bodyHtml: `
     <div style="margin-bottom:var(--s-3)">
       <button class="small primary" data-ui-action="act" data-view="tasks" data-action="backup-now" data-id="${esc(id)}">立即备份</button>
+      <button class="small" data-ui-action="act" data-view="tasks" data-action="edit" data-id="${esc(id)}">编辑任务</button>
       <button class="small" data-ui-action="act" data-view="tasks" data-action="test-recognition" data-id="${esc(id)}">看看会备份哪些文件</button>
       <button class="small" data-ui-action="act" data-view="tasks" data-action="last-recognition" data-id="${esc(id)}">上次识别测试</button>
     </div>
@@ -1219,7 +1220,7 @@ ACTIONS['tasks:edit'] = async id => {
     const body = taskFormValues(vals, detail);
     body.rowVersion = detail.rowVersion;
     const d = await api(`/api/v1/admin/backup-tasks/${id}`, { method: 'PUT', body });
-    toast(`任务「${d.name}」已保存`, 'ok'); LOADERS.tasks();
+    toast(`任务「${d.name}」已保存`, 'ok'); LOADERS.tasks(); LOADERS.todo?.();
     await verifyStoredRecognizerConfig(body.recognizerConfig, d.recognizerConfig);
   }, '保存', taskFormOpts(detail.recognizerConfig));
 };

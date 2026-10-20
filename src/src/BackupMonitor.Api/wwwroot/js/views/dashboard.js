@@ -45,7 +45,8 @@ function dayStatus(value) {
 const TODO_SECTIONS = [
   { key: 'pendingApprovalClients', title: '客户端等待审批', detail: '审批后才会签发客户端证书', href: '#/todo', name: c => c.hostname },
   { key: 'recentAutoEnrollments', title: '最近自动登记的客户端', detail: '7 天内自动上线，确认是不是预期内的机器', href: '#/todo', name: c => c.hostname },
-  { key: 'problematicTasks', title: '备份任务需要检查', detail: '预检异常，或长时间没扫描且没有成功记录', href: '#/tasks', name: t => t.name },
+  { key: 'problematicTasks', title: '备份任务预检异常', detail: '任务最近一次扫描发现问题', href: '#/tasks', name: t => t.name },
+  { key: 'missedBackups', title: '备份未按计划完成', detail: '已超过备份计划及配置的宽限期', href: '#/alerts', name: a => a.taskName || a.title },
   { key: 'readyRestores', title: '恢复请求等待签发', detail: '恢复请求已就绪，等待管理员确认', href: '#/restores', name: r => r.backupSetCode },
   { key: 'criticalAlerts', title: '严重告警未确认', detail: '严重告警需要先确认，再进入处理流程', href: '#/alerts', name: a => a.title }
 ];

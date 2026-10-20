@@ -170,6 +170,8 @@ public class TodoSummaryDto
 {
     public TodoSectionDto<TodoClientItemDto> PendingApprovalClients { get; set; } = new();
     public TodoSectionDto<TodoTaskItemDto> ProblematicTasks { get; set; } = new();
+    /// <summary>待办：按任务/计划及配置宽限期判定的漏备份告警</summary>
+    public TodoSectionDto<AlertListItemDto> MissedBackups { get; set; } = new();
     public TodoSectionDto<TodoRestoreItemDto> ReadyRestores { get; set; } = new();
     public TodoSectionDto<AlertListItemDto> CriticalAlerts { get; set; } = new();
     public TodoSectionDto<RecentAutoEnrollmentDto> RecentAutoEnrollments { get; set; } = new();

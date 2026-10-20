@@ -327,7 +327,7 @@ public class ReportService : IReportService
     }
 
     /// <summary>
-    /// 待办聚合（B5 中期方案）：五类事项各自 CountAsync 得出总数（不受分页影响），
+    /// 待办聚合（B5 中期方案）：各类事项分别 CountAsync 得出总数（不受分页影响），
     /// 明细只回前 20 条，前端"查看全部"跳去对应列表页并带上等价筛选条件。
     /// "哪些任务算有问题"的判定与 BackupTaskService.GetListAsync(OnlyProblematic) 共用同一份规则。
     /// </summary>
@@ -350,14 +350,10 @@ public class ReportService : IReportService
             })
             .ToListAsync(ct);
 
-        // 与 BackupTaskService.GetListAsync(OnlyProblematic=true) 同一份规则：
-        // 已启用且（最近预检非正常态 或 超过一天没扫描且超过三天没成功）。
-        var scanStaleCutoff = now.AddHours(-24);
-        var successStaleCutoff = now.AddDays(-3);
-        var problematicTasks = _db.BackupTasks.AsNoTracking().Where(t => t.Enabled && (
-            (t.LastPrecheckStatus != null && !BackupTaskService.OkPrecheckStatuses.Contains(t.LastPrecheckStatus.Value))
-            || (t.LastScanAt != null && t.LastScanAt < scanStaleCutoff
-                && (t.LastSuccessAt == null || t.LastSuccessAt < successStaleCutoff))));
+        // 任务待办只表示明确的预检异常。计划有没有漏跑由 MissedBackupWorker 按真实计划
+        // 和配置宽限期判定，并以 backup_missed 告警进入下面独立的待办分组。
+        var problematicTasks = _db.BackupTasks.AsNoTracking()
+            .Where(BackupTaskTodoRules.ProblematicTaskPredicate);
         var problematicTasksCount = await problematicTasks.CountAsync(ct);
         var problematicTasksItems = await problematicTasks
             .OrderByDescending(t => t.LastScanAt)
@@ -387,8 +383,35 @@ public class ReportService : IReportService
             })
             .ToListAsync(ct);
 
+        var missedBackups = _db.Alerts.AsNoTracking()
+            .Where(a => a.Category == "backup_missed" && a.Status == AlertStatus.Open);
+        var missedBackupsCount = await missedBackups.CountAsync(ct);
+        var missedBackupsItems = await missedBackups
+            .OrderByDescending(a => a.LastOccurredAt)
+            .Take(previewLimit)
+            .Select(a => new AlertListItemDto
+            {
+                Id = a.Id,
+                AlertKey = a.AlertKey,
+                Level = EnumMapping.ToSnakeCase(a.Level),
+                Status = EnumMapping.ToSnakeCase(a.Status),
+                Category = a.Category,
+                ClientId = a.ClientId,
+                ClientHostname = a.Client != null ? a.Client.Hostname : null,
+                TaskId = a.TaskId,
+                TaskName = a.Task != null ? a.Task.Name : null,
+                Title = a.Title,
+                Message = a.Message,
+                FirstOccurredAt = a.FirstOccurredAt,
+                LastOccurredAt = a.LastOccurredAt,
+                OccurrenceCount = a.OccurrenceCount,
+                AcknowledgedAt = a.AcknowledgedAt
+            })
+            .ToListAsync(ct);
+
         var criticalAlerts = _db.Alerts.AsNoTracking()
-            .Where(a => a.Level == AlertLevel.Critical && a.Status == AlertStatus.Open);
+            .Where(a => a.Level == AlertLevel.Critical && a.Status == AlertStatus.Open
+                && a.Category != "backup_missed");
         var criticalAlertsCount = await criticalAlerts.CountAsync(ct);
         var criticalAlertsItems = await criticalAlerts
             .OrderByDescending(a => a.LastOccurredAt)
@@ -437,6 +460,7 @@ public class ReportService : IReportService
         {
             PendingApprovalClients = new TodoSectionDto<TodoClientItemDto> { Count = pendingClientsCount, Items = pendingClientsItems },
             ProblematicTasks = new TodoSectionDto<TodoTaskItemDto> { Count = problematicTasksCount, Items = problematicTasksItems },
+            MissedBackups = new TodoSectionDto<AlertListItemDto> { Count = missedBackupsCount, Items = missedBackupsItems },
             ReadyRestores = new TodoSectionDto<TodoRestoreItemDto> { Count = readyRestoresCount, Items = readyRestoresItems },
             CriticalAlerts = new TodoSectionDto<AlertListItemDto> { Count = criticalAlertsCount, Items = criticalAlertsItems },
             RecentAutoEnrollments = new TodoSectionDto<RecentAutoEnrollmentDto> { Count = recentEnrollmentsCount, Items = recentEnrollmentsItems }
