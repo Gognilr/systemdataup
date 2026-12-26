@@ -352,6 +352,8 @@ test('scheduled poll keeps nested evidence, scroll offsets and the focused task'
   await refresh();
   const group = page.locator('[data-panel="matrix"]');
   await group.locator('summary').first().click({ timeout: 2000 });
+  const pageSpill = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.equal(await pageSpill(), 0, 'the expanded matrix must scroll inside its panel');
   await group.locator('.matrix-a11y summary').click();
   const link = group.locator('.matrix-a11y a[href="#/tasks/job-5"]');
   await link.focus();
@@ -367,6 +369,7 @@ test('scheduled poll keeps nested evidence, scroll offsets and the focused task'
   assert.ok(await link.evaluate(el => el === document.activeElement));
   assert.deepEqual(await offsets(), before);
   assert.equal(await page.locator('#view').evaluate(el => el.scrollWidth - el.clientWidth), 0);
+  assert.equal(await pageSpill(), 0, 'the refreshed matrix must keep its text inside the scroll region');
 });
 
 test('source loss clears live panels and actions, restores with data, and does not apply to other pages', async t => {

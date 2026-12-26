@@ -314,7 +314,8 @@ tr.kbd-focus td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
 .overview-table{overflow:auto}
 .overview-table table{min-width:980px}
 .overview-table td,.overview-layout .matrix-table .task-name{max-width:260px;overflow-wrap:anywhere}
-.overview-layout .matrix-scroll{max-width:100%}
+/* 让绝对定位的读屏文本留在矩阵滚动区内，避免撑宽整页。 */
+.overview-layout .matrix-scroll{position:relative;max-width:100%}
 .overview-layout .matrix-table .task-name,.overview-layout .matrix-table .task-head{min-width:148px}
 .overview-layout .matrix-table .task-name{width:20%}
 @container overview (min-width:840px){
