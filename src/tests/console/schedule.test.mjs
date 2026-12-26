@@ -266,3 +266,17 @@ test('新建计划保留默认时区时间，至少选一个任务且每周必�
   assert.deepEqual(s.writes[0].body,{name:'周一备份',enabled:true,notifyOnFinish:false,scheduleKind:'weekly',
     runAt:'02:00',daysOfWeek:[1],timezone:'Asia/Shanghai',maxConcurrent:1,itemTimeoutMinutes:240,taskIds:[id(10)]});
 });
+
+test('计划部分失败但缺少结束时间时，不可显示进行中或伪造零值',async t=>{
+  const {page:p}=await schedule(t,1440,undefined,'plans');
+  await action(p,'history').click();
+  await p.locator('.modal [data-action=run]').click();
+  await p.getByText(/执行详情：/).waitFor();
+  const text=await modal(p).innerText();
+  assert.match(text,/部分失败/);
+  assert.doesNotMatch(text,/进行中/);
+  assert.match(text,/结束时间未知/);
+  assert.match(text,/并发度\s+未知/);
+  await p.locator('.modal details summary').click();
+  assert.match(await modal(p).innerText(),/没有结果 1/);
+});

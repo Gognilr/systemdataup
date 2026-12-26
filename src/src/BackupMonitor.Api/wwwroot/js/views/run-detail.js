@@ -89,6 +89,8 @@ export async function openRunModal(runId, { onChange, current = () => true, allo
    只看「这一项成功了」是看不出其中 4 个账套一个字节都没传的。 */
 export async function runBodyHtml(run) {
   const items = run.items || [];
+  const end = run.finishedAt ? fmtDT(run.finishedAt)
+    : run.status === 'running' ? '进行中' : run.status === 'pending' ? '等待执行' : '结束时间未知';
 
   // 每一项的预检指令结果各拉一次。并行发，任何一条失败都只是这一项没有清单，
   // 不该让整个弹窗打不开。
@@ -111,11 +113,11 @@ export async function runBodyHtml(run) {
     <div class="kv">
       <div class="row"><div class="k">状态</div><div class="v">${statusPill(RUN_STATUS, run.status)}</div></div>
       <div class="row"><div class="k">来源</div><div class="v">${esc(runKindText(run))}${run.planName ? ` · ${esc(run.planName)}` : ''}</div></div>
-      <div class="row"><div class="k">并发度</div><div class="v">${run.maxConcurrent === 1 ? '严格顺序（1）' : esc(run.maxConcurrent)}</div></div>
-      <div class="row"><div class="k">单项超时</div><div class="v">${esc(run.itemTimeoutMinutes)} 分钟</div></div>
+      <div class="row"><div class="k">并发度</div><div class="v">${run.maxConcurrent === 1 ? '严格顺序（1）' : esc(run.maxConcurrent ?? '未知')}</div></div>
+      <div class="row"><div class="k">单项超时</div><div class="v">${run.itemTimeoutMinutes == null ? '未知' : esc(run.itemTimeoutMinutes) + ' 分钟'}</div></div>
       <div class="row"><div class="k">触发方式</div><div class="v">${esc(TRIGGER_TEXT[run.triggerSource] || run.triggerSource || '—')}</div></div>
-      <div class="row"><div class="k">开始 / 结束</div><div class="v">${fmtDT(run.startedAt)} → ${run.finishedAt ? fmtDT(run.finishedAt) : '进行中'}</div></div>
-      <div class="row"><div class="k">进度</div><div class="v">成功 ${esc(run.succeededItems)} · 失败 ${esc(run.failedItems)} · 共 ${esc(run.totalItems)}</div></div>
+      <div class="row"><div class="k">开始 / 结束</div><div class="v">${fmtDT(run.startedAt)} → ${end}</div></div>
+      <div class="row"><div class="k">进度</div><div class="v">成功 ${esc(run.succeededItems ?? '未知')} · 失败 ${esc(run.failedItems ?? '未知')} · 共 ${esc(run.totalItems ?? '未知')}</div></div>
     </div>
     ${tableHtml([
       { l: '#', num: true, render: i => i.sortOrder + 1 },
