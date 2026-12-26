@@ -296,6 +296,7 @@ public class ReportService : IReportService
             .Select(s => (long?)s.TotalBytes)
             .SumAsync(ct) ?? 0;
         var (diskFreeBytes, diskTotalBytes) = await GetDiskCapacityAsync(ct);
+        DateTime? measuredAt = diskTotalBytes > 0 ? DateTime.UtcNow : null;
         var observedDailyBytes = backupByDay.Values
             .Where(day => day.AvailableCount > 0)
             .Sum(day => day.Bytes) / 14d;
@@ -321,6 +322,7 @@ public class ReportService : IReportService
                 RepositoryBytes = repositoryBytes,
                 DiskFreeBytes = diskFreeBytes,
                 DiskTotalBytes = diskTotalBytes,
+                MeasuredAt = measuredAt,
                 EstimatedFullAt = estimatedFullAt
             }
         };
@@ -471,18 +473,11 @@ public class ReportService : IReportService
     {
         try
         {
-            // 仓库根解析本身也要纳入保护：它会对配置的路径执行 CreateDirectory，
-            // 路径指向不存在的盘符或没有写权限时直接抛异常。容量统计只是概览页上
-            // 的一个数字，不该让整个只读报表接口 500——取不到就报 0，页面照常渲染。
-            var repositoryRoot = await _storage.GetRepositoryRootAsync(ct);
-            var root = Path.GetPathRoot(Path.GetFullPath(repositoryRoot));
-            if (string.IsNullOrWhiteSpace(root))
-                return (0, 0);
-
-            var drive = new DriveInfo(root);
-            return drive.IsReady ? (drive.AvailableFreeSpace, drive.TotalSize) : (0, 0);
+            // 概览只读。沿用旧接口的 (0, 0) 表示未知，满盘则是 (0, 正数)。
+            var root = await _storage.ResolveRootAsync(UploadStorage.RepositorySettingKey, ct);
+            return VolumeCapacity.Read(root.Path) ?? (0, 0);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return (0, 0);
         }

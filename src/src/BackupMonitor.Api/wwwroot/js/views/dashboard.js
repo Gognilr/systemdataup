@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { App, LOADERS } from '../state.js';
-import { $, esc, emptyState, fmtBytes, fmtBytesHtml, fmtDT, fmtRate, fmtDuration, status, tableHtml, clientName, xferBar, ipCell, osCell, lastSeenCell } from '../ui.js';
+import { $, esc, emptyState, fmtBytes, fmtDT, fmtRate, fmtDuration, status, tableHtml, clientName, xferBar, ipCell, osCell, lastSeenCell } from '../ui.js';
 import { shell, loading, schedulePoll } from '../app.js';
 
 /* 概览是「值守」组的落地页，上面还挂着「正在传输」，此前却一个定时器都没有——
@@ -119,18 +119,46 @@ function renderTrend(dailyUploads) {
     <div class="matrix-legend"><span>最近 ${esc(data.length)} 天</span><span>最高 ${esc(max)} 个备份集 / 日</span></div>`;
 }
 
-function renderCapacity(capacity, totalBytes) {
-  const cap = capacity || {};
-  const total = Number(cap.diskTotalBytes) || 0;
-  const free = Number(cap.diskFreeBytes) || 0;
-  const repository = Number(cap.repositoryBytes ?? totalBytes) || 0;
-  const usedPercent = total ? Math.min(100, repository / total * 100) : 0;
-  const diskText = total ? `磁盘可用 ${fmtBytes(free)} / ${fmtBytes(total)}` : '磁盘容量暂不可用';
-  const fullText = cap.estimatedFullAt ? `按近 14 天写入速度预计 ${fmtDT(cap.estimatedFullAt)} 写满` : '写满时间需要更多历史写入数据';
-  return `<div class="capacity-card">
-    <div class="capacity-stat"><strong>${fmtBytesHtml(repository)}</strong><span>已入库仓库数据<br>${esc(diskText)}</span></div>
-    <div class="capacity-meter" aria-label="仓库数据占磁盘容量 ${usedPercent.toFixed(1)}%"><span style="width:${usedPercent.toFixed(1)}%"></span></div>
-    <div class="text-muted">${esc(fullText)}</div>
+// 二进制单位与卷的字节数一致，避免把 1000 GiB 写成 1000 GB。
+function volumeBytes(bytes) {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+  let index = 0;
+  while (bytes >= 1024 && index < units.length - 1) { bytes /= 1024; index++; }
+  return `${Number(bytes.toFixed(2))} ${units[index]}`;
+}
+
+function volumeUsage(capacity) {
+  const { diskTotalBytes: total, diskFreeBytes: free } = capacity ?? {};
+  if (!validCount(total) || !total || !validCount(free) || free > total) return null;
+  const used = total - free;
+  const percent = used / total * 100;
+  // 仍有余量不能四舍五入到“已满”，极小占用也不能报成空盘。
+  const label = free && percent >= 99.95 ? '<100%' : used && percent < 0.05 ? '<0.1%'
+    : `${Number(percent.toFixed(1))}%`;
+  return { total, free, used, percent, label, critical: free / total <= 0.05 };
+}
+
+function renderCapacity(cap, fetchedAt) {
+  const volume = volumeUsage(cap);
+  const repository = validCount(cap?.repositoryBytes) ? volumeBytes(cap.repositoryBytes) : '未知';
+  const measured = Date.parse(cap?.measuredAt);
+  const time = Number.isFinite(measured) ? `采集于 ${timeHtml(measured)}` : `获取于 ${timeHtml(fetchedAt)}`;
+  let usage = '<div class="notice warning">磁盘容量未知，请检查仓库目录、挂载和访问权限。</div>';
+  if (volume) {
+    const { free, used, total, percent, label, critical } = volume;
+    const summary = `已用 ${volumeBytes(used)} / ${volumeBytes(total)}`;
+    const remaining = `剩余 ${volumeBytes(free)}`;
+    usage = `<div class="capacity-stat"><strong>${esc(label)}</strong><span>${summary}</span></div>
+      <div class="capacity-meter" role="meter" aria-label="当前仓库卷已用比例" aria-valuemin="0" aria-valuemax="100"
+        aria-valuenow="${percent}" aria-valuetext="${esc(label)}，${summary}，${remaining}">
+        <span style="width:${percent}%"></span></div>
+      <div class="capacity-free">${remaining}${critical ? '，请尽快扩容或调整存储位置' : ''}</div>`;
+  }
+  return `<div class="capacity-card${volume?.critical ? ' is-critical' : ''}">
+    <div class="dashboard-section-head"><h2>当前仓库卷</h2><small>服务账户可见空间</small></div>
+    ${usage}
+    <div class="capacity-logical">全部可用备份逻辑总量　${repository}</div>
+    <div class="text-muted">含不同存储位置的版本，按文件大小合计。${volume ? time : ''}</div>
   </div>`;
 }
 
@@ -297,6 +325,11 @@ function renderOverview(view, state) {
   const empty = !clients.issue && !tasks.issue && !clients.data.totalClients && !tasks.data.totalTasks;
   const offline = clients.issue ? 0 : byValue(clients.data.byStatus, 'offline') + byValue(clients.data.byStatus, 'suspected_offline');
   const warnings = [];
+  if (!tasks.issue) {
+    const volume = volumeUsage(tasks.data.capacity);
+    if (!volume) warnings.push('磁盘容量未知');
+    else if (volume.critical) warnings.push(`仓库卷空间紧张，剩余 ${volumeBytes(volume.free)}`);
+  }
   if (missing.length) warnings.push(`${missing.length} 个来源未核实`);
   if (offline) warnings.push(`${offline} 台离线或疑似离线`);
   if (!notify.issue && !notify.data.configured) warnings.push('通知渠道未配置');
@@ -328,7 +361,7 @@ function renderOverview(view, state) {
     <div class="dashboard-columns">
       <section class="card"><div class="dashboard-section-head"><h2>待办队列</h2><a href="#/todo">查看全部 →</a></div>
         <div class="dashboard-todo">${todo.issue && !todoTotal(todo.data) ? '<div class="notice warning">待办未核实，请重试</div>' : showData(todo, renderTodoQueue)}</div></section>
-      <section class="card">${showData(tasks, data => renderCapacity(data.capacity, backups.data?.totalBytes))}
+      <section class="card">${showData(tasks, data => renderCapacity(data.capacity, tasks.at))}
         <div class="dashboard-section-head"><h2>入库趋势</h2><small>最近 14 天</small></div>
         ${showData(backups, data => renderTrend(data.dailyUploads))}</section>
     </div>

@@ -171,3 +171,58 @@ test('an outstanding overview response cannot overwrite a different view', async
   await update;
   assert.equal(await page.locator('.dashboard-statusbar').count(), 0);
 });
+
+test('disk utilization is independent of the sum of available backups', async t => {
+  const { page, responses, refresh } = await overview(t);
+  const task = responses['task-summary'];
+  const card = page.locator('.capacity-card');
+  for (const [free, used] of [[10, 99], [20, 98], [0, 100], [1000, 0]]) {
+    task.capacity.diskFreeBytes = free * GiB;
+    await refresh();
+    const meter = card.getByRole('meter');
+    assert.equal(await meter.count(), 1);
+    assert.equal(await meter.getAttribute('aria-valuenow'), String(used));
+    assert.equal(await meter.locator('span').evaluate(el => el.style.width), used + '%');
+    const text = await card.innerText();
+    const usedBytes = free === 1000 ? '0 B' : (1000 - free) + ' GiB';
+    assert.ok(text.includes('已用 ' + usedBytes + ' / 1000 GiB'), text);
+    assert.ok(text.includes('剩余 ' + (free ? free + ' GiB' : '0 B')));
+    assert.match(text, /逻辑总量.*50 GiB/);
+    assert.ok(await card.locator('time').count());
+    assert.equal((await page.locator('.dashboard-statusbar').innerText()).includes('空间紧张'), used >= 98);
+  }
+  task.capacity.repositoryBytes = 1200 * GiB;
+  task.capacity.diskFreeBytes = 400 * GiB;
+  await refresh();
+  assert.equal(await card.getByRole('meter').getAttribute('aria-valuenow'), '60');
+  assert.match(await card.innerText(), /逻辑总量/);
+});
+
+test('missing and invalid capacity never look like an empty or full volume', async t => {
+  const { page, responses, refresh } = await overview(t);
+  const task = responses['task-summary'];
+  const card = page.locator('.capacity-card');
+  for (const capacity of [null, {}, { diskTotalBytes: 0, diskFreeBytes: 0 },
+    { diskTotalBytes: 100 }, { diskTotalBytes: 100, diskFreeBytes: -1 },
+    { diskTotalBytes: 100, diskFreeBytes: 101 }, { diskTotalBytes: 100, diskFreeBytes: null }]) {
+    task.capacity = capacity;
+    await refresh();
+    assert.equal(await card.getByRole('meter').count(), 0);
+    assert.match(await card.innerText(), /磁盘容量未知/);
+    assert.doesNotMatch(await card.innerText(), /%|51 GiB|NaN|写满/);
+  }
+});
+
+test('capacity timestamp belongs to the measurement, including on a failed retry', async t => {
+  const { page, responses, faults, refresh } = await overview(t);
+  const measured = '2026-12-01T02:00:00.000Z';
+  responses['task-summary'].capacity.measuredAt = measured;
+  await refresh();
+  const card = page.locator('.capacity-card');
+  assert.equal(await card.locator('time').count(), 1);
+  assert.equal(await card.locator('time').getAttribute('datetime'), measured);
+  faults['task-summary'] = { status: 500 };
+  await refresh();
+  assert.equal(await card.locator('time').getAttribute('datetime'), measured);
+  assert.match(await page.locator('#view').innerText(), /历史数据/);
+});

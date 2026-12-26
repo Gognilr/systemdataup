@@ -16,7 +16,7 @@ jobs:
       # PG16 Testcontainers runs production migrations against a new database.
       - run: dotnet test src/tests/BackupMonitor.Postgres.Tests -c Release --nologo --logger "trx;LogFileName=postgres.trx" --results-directory artifacts/tests
       - shell: pwsh
-        run: ./scripts/Assert-TestRun.ps1 artifacts/tests/postgres.trx 41
+        run: ./scripts/Assert-TestRun.ps1 artifacts/tests/postgres.trx 43
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -56,7 +56,7 @@ jobs:
       - shell: pwsh
         run: |
           ./scripts/Assert-TestRun.ps1 artifacts/tests/agent.trx 54
-          ./scripts/Assert-TestRun.ps1 artifacts/tests/infrastructure.trx 801
+          ./scripts/Assert-TestRun.ps1 artifacts/tests/infrastructure.trx 803
       - uses: actions/upload-artifact@v4
         if: always()
         with:
