@@ -23,6 +23,7 @@ logs/
 
 # ---- 构建产物与发布包（体积大，走 Releases，不入库）----
 artifacts/
+src/tests/console/node_modules/
 dist/*.exe
 dist/prerequisites/*.exe
 src/server/BackupMonitor.Server.Setup/payload/*.zip

@@ -1,0 +1,6 @@
+{
+  "name": "backupmonitor-console-tests",
+  "private": true,
+  "scripts": { "test": "node --test *.test.mjs" },
+  "devDependencies": { "playwright": "1.60.0" }
+}

@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <Suite>../BackupMonitor.Infrastructure.Tests</Suite>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="Npgsql" Version="8.0.6" />
+    <PackageReference Include="Testcontainers.PostgreSql" Version="4.13.0" />
+    <PackageReference Include="xunit" Version="2.5.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
+    <Using Include="Xunit" />
+    <ProjectReference Include="../../src/BackupMonitor.Api/BackupMonitor.Api.csproj" />
+  </ItemGroup>
+  <!-- Linux additionally exercises the same real database contracts via Testcontainers.
+       Windows runs the complete original projects, including every linked test below. -->
+  <ItemGroup>
+    <Compile Include="$(Suite)/PostgresDatabaseFixture.cs" />
+    <Compile Include="$(Suite)/AuthSecurityRegressionTests.cs" />
+    <Compile Include="$(Suite)/MigrationRunnerTests.cs" />
+    <Compile Include="$(Suite)/DatabaseSelfCheckTests.cs" />
+    <Compile Include="$(Suite)/BackupSetRecycleTests.cs" />
+    <Compile Include="$(Suite)/BackupVerificationTests.cs" />
+    <Compile Include="$(Suite)/ConfigBackupStatusTests.cs" />
+    <Compile Include="$(Suite)/UploadCommitHashVerificationTests.cs" />
+    <Compile Include="$(Suite)/RetentionCleanupWorkerTests.cs" />
+  </ItemGroup>
+</Project>
