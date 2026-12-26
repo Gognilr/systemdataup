@@ -287,7 +287,10 @@ function runActOnce(el) {
   const key = `${el.dataset.view}:${el.dataset.action}:${el.dataset.id || ''}`;
   if (IN_FLIGHT_ACTS.has(key)) return;
   IN_FLIGHT_ACTS.add(key);
-  el.disabled = true;
+  // 传输和客户端确认框需记住触发按钮。原生 disabled 会在打开弹框前清掉焦点。
+  const keepFocus = el.closest('[data-preserve-action-focus]');
+  if (keepFocus) el.setAttribute('aria-disabled', 'true');
+  else el.disabled = true;
   el.setAttribute('aria-busy', 'true');
   const afterLoader = el.dataset.afterLoader;
   Promise.resolve(App.act(el.dataset.view, el.dataset.action, el.dataset.id))
@@ -296,7 +299,8 @@ function runActOnce(el) {
       IN_FLIGHT_ACTS.delete(key);
       // 动作跑完时列表往往已经重渲染过，原来那个 DOM 节点不在文档里了——
       // 对已经脱离文档的节点解锁是无害的空操作，新渲染出来的按钮本来就是可用的。
-      el.disabled = false;
+      if (keepFocus) el.removeAttribute('aria-disabled');
+      else el.disabled = false;
       el.removeAttribute('aria-busy');
       if (afterLoader) LOADERS[afterLoader]?.();
     });

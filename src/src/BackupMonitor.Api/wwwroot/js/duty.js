@@ -2,7 +2,7 @@ import { App } from './state.js';
 import { $, closeModal, closeDrawer, drawerOpen } from './ui.js';
 import { shell, schedulePoll } from './app.js';
 
-// 仅供待办和告警使用。标识由业务对象和动作共同决定，不能按第几行找回焦点。
+// 值班视图按业务对象和动作找回焦点，不能按第几行定位。
 const can = p => App.user?.permissions?.includes(p);
 const currentPage = () => location.hash.replace(/^#\/?/, '').split('/')[0];
 const isCurrent = view => view?.isConnected && !view.disposed && view.dataset.duty === currentPage();
@@ -37,11 +37,12 @@ function repaint(view, render, list = true) {
   view.scrollTop = pos.top;
   // 快速后退时进场帧和退场动画可能重叠，按抽屉真实生命周期判断焦点归属。
   if (list && view.returnTo && (el === document.body || (!drawerOpen() && el.closest('.drawer')))) resume(view, view.returnTo);
-  else if (!el.isConnected) resume(view, pos);
+  else if (!el.isConnected || (view.dataset.duty === 'transfers' && pos.key && view.contains(el)
+    && document.activeElement === document.body)) resume(view, pos);
   if (list) view.returnTo = null;
 }
 
-function mountDuty(key, title, html) {
+function mountDuty(key, title, html, st = App.state[key]) {
   if (currentPage() !== key) return;
   // 从任务或恢复详情用浏览器返回时，旧抽屉仍挂在 body 上。
   closeDrawer(true);
@@ -49,7 +50,6 @@ function mountDuty(key, title, html) {
   const view = $('#view'), layout = view.closest('.layout');
   view.dataset.duty = key;
   layout.classList.add('duty-layout');
-  const st = App.state[key];
   view.returnTo = st.returnTo;
   st.returnTo = null;
   view.addEventListener('click', e => {
@@ -133,7 +133,7 @@ function pollDuty(view, interval, load) {
     } finally {
       if (active()) {
         button.removeAttribute('aria-busy');
-        schedulePoll(key, refresh, interval);
+        schedulePoll(key, refresh, typeof interval === 'function' ? interval() : interval);
       }
     }
   }
