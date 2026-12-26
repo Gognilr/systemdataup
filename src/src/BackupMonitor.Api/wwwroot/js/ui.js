@@ -721,6 +721,7 @@ export function openModal(title, bodyHtml, opts = {}) {
     </div>
   </div>`;
   document.body.appendChild(ov);
+  $('#view')?.onModalOpen?.(ov);
   ov.addEventListener('click', ev => {
     // opts.persistent：多步流程（向导、要等客户端应答的选择器）里，点空白处误关一次，
     // 前面几步连同等了十几秒的结果一起没了，而人并没有表达过"我要放弃"。

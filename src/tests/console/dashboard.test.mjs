@@ -10,7 +10,7 @@ const sections = ['pendingApprovalClients', 'recentAutoEnrollments', 'problemati
 const GiB = 1024 ** 3;
 
 // Only the actual console modules run. No server, real account or network needed.
-async function overview(t, { data = {}, faults = {}, colorScheme = 'light' } = {}) {
+async function overview(t, { data = {}, faults = {}, colorScheme = 'light', clock = false } = {}) {
   const browser = await chromium.launch();
   const page = await browser.newPage({ colorScheme, viewport: { width: 1440, height: 900 } });
   const errors = [];
@@ -20,7 +20,7 @@ async function overview(t, { data = {}, faults = {}, colorScheme = 'light' } = {
     assert.deepEqual(errors, []);
   });
   const responses = {
-    'me': { displayName: '测试值班员' }, 'refresh': { accessToken: 'fixture' },
+    'me': { displayName: '测试值班员', permissions: ['clients.read', 'tasks.read', 'alerts.read', 'backups.read'] }, 'refresh': { accessToken: 'fixture' },
     'server-identity': { version: '1.0' },
     'client-summary': { totalClients: 2, byStatus: [{ value: 'online', count: 2 }] },
     'task-summary': {
@@ -48,6 +48,7 @@ async function overview(t, { data = {}, faults = {}, colorScheme = 'light' } = {
       json: { success: false, error: { code: failure.code, message: 'fixture-private-error' } } });
     return route.fulfill({ json: { success: true, data: responses[key] } });
   });
+  if (clock) await page.clock.install();
   await page.goto(origin + '/#/overview');
   await page.waitForSelector('.dashboard-statusbar', { timeout: 5000 });
   return { page, responses, faults, refresh: () => page.evaluate(() => window.LOADERS.overview()) };
@@ -78,7 +79,7 @@ test('empty installation, known zero and unconfigured channels are distinct', as
   await refresh();
   assert.match(await title(), /尚无监控对象/);
   assert.match(await title(), /通知渠道未配置/);
-  assert.match(await title(), /配置备份从未导出/);
+  assert.match(await title(), /未检测到配置包/);
   assert.doesNotMatch(await title(), /一切正常|✓/);
 });
 
@@ -208,14 +209,15 @@ test('missing and invalid capacity never look like an empty or full volume', asy
     task.capacity = capacity;
     await refresh();
     assert.equal(await card.getByRole('meter').count(), 0);
-    assert.match(await card.innerText(), /磁盘容量未知/);
-    assert.doesNotMatch(await card.innerText(), /%|51 GiB|NaN|写满/);
+    assert.equal(await card.count(), 0);
+    assert.match(await page.locator('.dashboard-statusbar').innerText(), /磁盘容量未知/);
+    assert.doesNotMatch(await page.locator('#view').innerText(), /%|51 GiB|NaN|写满/);
   }
 });
 
 test('capacity timestamp belongs to the measurement, including on a failed retry', async t => {
   const { page, responses, faults, refresh } = await overview(t);
-  const measured = '2026-12-01T02:00:00.000Z';
+  const measured = new Date(Date.now() - 10000).toISOString();
   responses['task-summary'].capacity.measuredAt = measured;
   await refresh();
   const card = page.locator('.capacity-card');
@@ -223,6 +225,181 @@ test('capacity timestamp belongs to the measurement, including on a failed retry
   assert.equal(await card.locator('time').getAttribute('datetime'), measured);
   faults['task-summary'] = { status: 500 };
   await refresh();
-  assert.equal(await card.locator('time').getAttribute('datetime'), measured);
+  assert.equal(await card.count(), 0);
+  assert.equal(await page.locator('.source-history time').getAttribute('datetime'), measured);
   assert.match(await page.locator('#view').innerText(), /历史数据/);
+});
+
+test('absent measurements withdraw their panels without erasing real zeroes or adding a success mark', async t => {
+  const { page, responses, refresh } = await overview(t);
+  const view = page.locator('#view');
+  assert.equal(await view.locator('[data-panel="queue"], [data-panel="resources"], [data-panel="transfers"], [data-panel="trend"], [data-panel="matrix"]').count(), 0);
+  assert.doesNotMatch(await view.innerText(), /✓|还没有客户端上报|没有入库记录/);
+  responses['resource-overview'] = [{ id: 'a', hostname: '测试客户端', memoryTotalBytes: 16 * GiB, memoryAvailableBytes: null }];
+  await refresh();
+  assert.equal(await view.locator('[data-panel="resources"]').count(), 0);
+  responses['resource-overview'][0].cpuPercent = 0;
+  await refresh();
+  const resources = view.locator('[data-panel="resources"]');
+  assert.match(await resources.textContent({ timeout: 1800 }), /0%/);
+  assert.doesNotMatch(await resources.textContent(), /16\.00 GB|无源盘|100%/);
+});
+
+for (const width of [390, 1440, 2560]) {
+  test(`overview priority, viewport and navigation at ${width}px`, async t => {
+    const { page, responses, refresh } = await overview(t);
+    await page.setViewportSize({ width, height: width === 390 ? 844 : width === 1440 ? 900 : 1440 });
+    responses['todo-summary'].pendingApprovalClients = { count: 1, items: [{ hostname: '待审批' }] };
+    responses['todo-summary'].criticalAlerts = { count: 1, items: [{ id: 'urgent', title: '严重异常' + 'Z'.repeat(100) }] };
+    responses['todo-summary'].missedBackups = { count: 1, items: [{ taskId: 'late', taskName: '已超窗' }] };
+    responses.active = [{ id: 'a', taskName: '定时任务', hostname: '主机', status: 'verifying', percent: 100 }];
+    await refresh();
+    const rows = page.locator('[data-panel="queue"] .overview-action');
+    assert.equal(await rows.count(), 3);
+    assert.equal(await rows.first().getAttribute('href'), '#/alerts/urgent');
+    assert.equal(await rows.nth(1).getAttribute('href'), '#/tasks/late');
+    assert.match(await page.locator('[data-panel="transfers"]').innerText(), /校验中/);
+    const m = await page.evaluate(() => {
+      const bounds = selector => document.querySelector(selector).getBoundingClientRect();
+      const view = document.querySelector('#view');
+      const first = bounds('.overview-action');
+      const hit = document.elementFromPoint(first.x + 10, first.y + 10);
+      return { overlap: bounds('.sidebar').right - bounds('#view').left,
+        hit: !!hit?.closest('.overview-action'), cut: first.bottom > innerHeight,
+        spill: Math.max(view.scrollWidth - view.clientWidth, document.body.scrollWidth - innerWidth),
+        cols: new Set([...view.querySelectorAll('.overview-primary > section')].map(el => el.offsetLeft)).size };
+    });
+    assert.ok(m.overlap <= 0 && m.hit && !m.cut && m.spill === 0, JSON.stringify(m));
+    assert.equal(m.cols, width === 390 ? 1 : width === 1440 ? 2 : 3);
+    if (width === 390) {
+      const menu = page.locator('.topbar-menu');
+      await menu.focus();
+      await page.keyboard.press('Enter');
+      assert.ok(await page.locator('.sidebar').isVisible());
+      assert.ok(await page.evaluate(() => document.querySelector('.sidebar').getBoundingClientRect().bottom <= document.querySelector('#view').getBoundingClientRect().top));
+      await page.keyboard.press('Escape');
+      assert.ok(await menu.evaluate(el => document.activeElement === el));
+      assert.equal(await page.evaluate(() => localStorage.getItem('bm_sidebar')), null);
+    }
+  });
+}
+
+test('keyboard refresh preserves a focused item, open groups and retry fallback', async t => {
+  const { page, responses, faults, refresh } = await overview(t);
+  const sources = page.locator('.dashboard-sources summary');
+  await sources.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('.dashboard-sources').evaluate(el => el.open), true);
+  responses['todo-summary'].criticalAlerts = { count: 1, items: [{ id: 'first', title: '第一个对象' }] };
+  await refresh();
+  const item = page.locator('a[href="#/alerts/first"]');
+  await item.focus({ timeout: 1800 });
+  responses['todo-summary'].criticalAlerts.items.unshift({ id: 'second', title: '新的对象' });
+  responses['todo-summary'].criticalAlerts.count++;
+  await refresh();
+  assert.ok(await item.evaluate(el => document.activeElement === el));
+  assert.equal(await page.locator('.dashboard-sources').evaluate(el => el.open), true);
+  faults['todo-summary'] = { status: 500 };
+  await refresh();
+  assert.equal(await item.count(), 0);
+  assert.ok(await page.evaluate(() => document.activeElement !== document.body));
+  const retry = page.locator('[data-retry-sources]');
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement.matches('[data-retry-sources]:not([aria-busy=true])'), null, { timeout: 2500 });
+  delete faults['todo-summary'];
+  await page.keyboard.press('Enter');
+  await retry.waitFor({ state: 'detached', timeout: 3500 });
+  assert.ok(await sources.evaluate(el => document.activeElement === el));
+});
+
+test('overview confirmation keeps keyboard focus even during a refresh and returns it on close', async t => {
+  const { page, refresh } = await overview(t);
+  for (const confirm of [false, true]) {
+    const trigger = page.locator(confirm ? '[data-refresh-overview]' : '#themeBtn');
+    await trigger.focus();
+    await page.evaluate(async () => {
+      const { confirmModal } = await import('/js/ui.js');
+      window.answer = confirmModal('确认测试，不执行写入');
+    });
+    const dialog = page.getByRole('dialog', { name: '请确认' });
+    assert.equal(await dialog.count(), 1);
+    const focused = () => page.evaluate(() => document.activeElement.hasAttribute('data-close'));
+    assert.ok(await focused());
+    await refresh();
+    assert.ok(await focused());
+    await page.keyboard.press('Shift+Tab');
+    assert.ok(await page.evaluate(() => document.activeElement.hasAttribute('data-ok')));
+    await page.keyboard.press('Tab');
+    assert.ok(await focused());
+    if (confirm) await page.keyboard.press('Tab');
+    await page.keyboard.press(confirm ? 'Enter' : 'Escape');
+    await dialog.waitFor({ state: 'detached', timeout: 2000 });
+    assert.equal(await page.evaluate(() => window.answer), confirm);
+    assert.ok(await trigger.evaluate(el => document.activeElement === el));
+  }
+});
+
+test('scheduled poll keeps nested evidence, scroll offsets and the focused task', async t => {
+  const { page, responses, refresh } = await overview(t, { clock: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const task = responses['task-summary'];
+  task.dates = Array.from({ length: 14 }, (_, i) => `2026-12-${i + 10}`);
+  task.matrix = Array.from({ length: 9 }, (_, i) => ({
+    taskId: `job-${i}`, taskName: `合成任务 ${i}`,
+    days: task.dates.map(date => ({ date, status: 'success', backupSetCount: 1 }))
+  }));
+  await refresh();
+  const group = page.locator('[data-panel="matrix"]');
+  await group.locator('summary').first().click({ timeout: 2000 });
+  await group.locator('.matrix-a11y summary').click();
+  const link = group.locator('.matrix-a11y a[href="#/tasks/job-5"]');
+  await link.focus();
+  const offsets = () => page.evaluate(() => [document.querySelector('#view').scrollTop,
+    ...[...document.querySelectorAll('.matrix-scroll')].map(el => el.scrollLeft)]);
+  await page.evaluate(() => document.querySelectorAll('.matrix-scroll').forEach(el => { el.scrollLeft = 140; }));
+  const before = await offsets();
+  assert.ok(before.every(n => n > 0));
+  task.matrix[1].days[2].status = 'failed';
+  await page.clock.fastForward(21000);
+  await group.getByText(/1 个任务出现失败/).waitFor({ timeout: 3500 });
+  assert.equal(await group.locator('details[open]').count(), 2);
+  assert.ok(await link.evaluate(el => el === document.activeElement));
+  assert.deepEqual(await offsets(), before);
+  assert.equal(await page.locator('#view').evaluate(el => el.scrollWidth - el.clientWidth), 0);
+});
+
+test('source loss clears live panels and actions, restores with data, and does not apply to other pages', async t => {
+  const { page, responses, faults, refresh } = await overview(t);
+  responses['todo-summary'].readyRestores = { count: 1, items: [{ id: 'secret', backupSetCode: '就绪样本' }] };
+  responses['backup-summary'].dailyUploads = [{ date: '2026-12-18', count: 2 }, { date: '2026-12-20', count: 1 }];
+  responses.active = [{ id: 'live', taskName: '传输样本', status: 'uploading', percent: 40 }];
+  await refresh();
+  assert.equal(await page.locator('a[href="#/restores/secret"]').count(), 0);
+  assert.equal(await page.locator('[data-panel="queue"] .overview-action').getAttribute('href'), '#/todo');
+  assert.equal(await page.locator('[data-panel="trend"] .overview-bar').count(), 2);
+  for (const key of ['task-summary', 'active', 'backup-summary', 'todo-summary']) faults[key] = { status: 403 };
+  await refresh();
+  assert.equal(await page.locator('.overview-primary .card, .overview-evidence .card').count(), 0);
+  assert.doesNotMatch(await page.locator('#view').textContent(), /就绪样本|传输样本|✓|一切正常/);
+  for (const key of Object.keys(faults)) delete faults[key];
+  await refresh();
+  assert.equal(await page.locator('.overview-primary .card').count(), 3);
+  await page.locator('a.active[href="#/overview"]').focus();
+  await page.locator('.sidebar a[href="#/todo"]').click();
+  await page.locator('nav a.active[href="#/todo"]').waitFor();
+  assert.equal(await page.locator('.overview-layout').count(), 0);
+});
+
+test('a fresh HTTP response cannot promote an expired measurement or hide active alerts', async t => {
+  const { page, responses, refresh } = await overview(t);
+  const measured = new Date(Date.now() - 120000).toISOString();
+  responses['task-summary'].capacity.measuredAt = measured;
+  responses['resource-overview'] = [{ id: 'client', hostname: '测试客户端', activeAlertCount: 1, cpuPercent: 15 }];
+  await refresh();
+  assert.equal(await page.locator('.capacity-card').count(), 0);
+  const summary = await page.locator('.dashboard-statusbar').innerText();
+  assert.match(summary, /磁盘容量数据过期/);
+  assert.match(summary, /1 台客户端有活动告警/);
+  assert.equal(await page.locator('.source-history time').getAttribute('datetime'), measured);
 });
