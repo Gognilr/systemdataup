@@ -851,3 +851,67 @@ tr:has(.cell-warn) .spark polyline{stroke:var(--warn-fg)}
 .cat-pick{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:400}
 .cat-pick input{margin:0}
 
+
+/* 备份版本与恢复交付。按控制台内容区净宽分配列，文件名和错误允许换行。 */
+:is([data-duty="backups"],[data-duty="restores"]) .duty-head{margin-bottom:var(--s-4)}
+:is([data-duty="backups"],[data-duty="restores"]) .duty-title>span:not(.status){color:var(--text-muted)}
+:is([data-duty="backups"],[data-duty="restores"]) .duty-tools .spacer{flex:1}
+#backup-filters input{width:clamp(200px,24%,400px)}
+#backup-summary-chips .filter-chip[aria-pressed=true]{background:var(--accent-weak);border-color:var(--accent);color:var(--accent)}
+[data-duty="backups"] .bsgroup>summary{min-height:56px;padding-inline:var(--s-4);overflow-wrap:anywhere}
+[data-duty="backups"] .bsgroup[open]>summary{background:var(--accent-weak)}
+[data-duty="backups"] .bsgroup .bsg-body{overflow:visible;padding:0}
+[data-duty="backups"] .bsg-meta{gap:var(--s-6)}
+.archive-table :is(th,td):last-child{text-align:right}
+.monitor-table .archive-table :is(th,td){padding-inline:var(--s-2)}
+.monitor-table .archive-table :is(th,td):last-child{padding-right:var(--s-4)}
+.archive-table td:first-child:not(.tsel),.archive-table th:first-child:not(.tsel){padding-left:var(--s-4)}
+.archive-table .duty-actions{gap:var(--s-1);flex-wrap:nowrap}
+.archive-table .duty-actions button,.archive-table time{white-space:nowrap}
+.archive-table .act-menu[data-above] .act-menu-pop{top:auto;bottom:calc(100% + var(--s-1))}
+.archive-table .act-menu[open]{z-index:3}
+.archive-table .act-menu[open] summary{outline:2px solid var(--accent)}
+.archive-table .mono{font:600 var(--t-body);font-family:var(--font-mono)}
+.archive-table td:has(>.archive-error){max-width:22em}
+[data-duty="restores"] .archive-table td:nth-child(2){width:21%}
+[data-duty="restores"] .archive-table td:nth-child(3){width:23%}
+.archive-error{display:block;color:var(--err-fg);font:var(--t-sm);margin-top:var(--s-1)}
+.archive-nav{margin-bottom:var(--s-3)}
+.archive-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-4)}
+.archive-facts{margin:0;padding:0 var(--s-6) var(--s-4)}
+.archive-facts>div{display:grid;grid-template-columns:108px minmax(0,1fr);padding:var(--s-2) 0;gap:var(--s-2);border-top:1px solid var(--border)}
+.archive-facts dt{color:var(--text-muted)}
+.archive-facts dd{margin:0;overflow-wrap:anywhere}
+.archive-risk{background:var(--warn-bg);color:var(--warn-fg);padding:var(--s-3) var(--s-6);margin:0}
+#version td{overflow-wrap:anywhere;padding-block:var(--s-2)}
+#version :is(td,th):first-child{padding-left:var(--s-6)}
+#version :is(td,th):last-child{padding-right:var(--s-6)}
+#version td:has(.mono){max-width:32em}
+#version .mono{font-size:12px}
+#version .duty-head{overflow-wrap:anywhere}
+#version .duty-head strong{color:var(--text)}
+.archive-stage{background:var(--surface-sunk);border-radius:var(--r-md);padding:var(--s-4);overflow-wrap:anywhere}
+.archive-stage .duty-tools,.archive-links .dl-list{margin-top:var(--s-3)}
+.archive-drawer .dbody{padding:var(--s-6)}
+.archive-drawer .archive-facts{padding:0}
+.archive-drawer h3{font:600 var(--t-md);margin:var(--s-6) 0 var(--s-2)}
+.archive-drawer .duty-actions{margin-top:var(--s-6)}
+.archive-links section{padding-block:var(--s-3);border-top:1px solid var(--border)}
+.archive-links h4{margin:0}
+.archive-links .dl-name{white-space:normal;overflow-wrap:anywhere}
+@container duty (min-width:1600px){
+  .monitor-table .archive-table :is(th,td){padding-inline:var(--s-4)}
+  .archive-table .duty-actions{gap:var(--s-2)}
+  [data-duty="backups"] .bsg-meta{gap:var(--s-8)}
+  .archive-table td:has(>.archive-error){max-width:none}
+}
+.archive-table .act-menu:not([open]) .act-menu-pop{display:none}
+#archive-recent>p{padding:0 var(--s-6) var(--s-4);color:var(--text-muted);margin:0}
+#archive-recent :is(th,td){padding-inline:var(--s-6);overflow-wrap:anywhere}
+#archive-recent :is(th,td):last-child{text-align:right}
+/* 滚动后粘性表头紧靠顶栏，避免顶部内边距透出半行按钮。 */
+@media(min-width:1000px){
+  :is([data-duty="backups"],[data-duty="restores"]).content{padding-top:0;scroll-padding-top:48px}
+  :is([data-duty="backups"],[data-duty="restores"]).content>:first-child{margin-top:var(--s-6)}
+  [data-duty="backups"] .archive-table td:has(>b){width:21%}
+}
