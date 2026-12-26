@@ -212,10 +212,16 @@ tr.kbd-focus td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
 .dashboard-statusbar .status-meta{display:flex;gap:var(--s-3);flex-wrap:wrap;color:var(--text-muted);font:var(--t-sm)}
 .dashboard-statusbar .status-mark{font-size:18px;color:var(--ok-fg)}
 .dashboard-statusbar.has-work .status-mark{color:var(--err-fg)}
-/* 数据新鲜度（实施方案 W5）：常态是最不起眼的一项，推到最右；
-   过期时才变告警色——「数据有多旧」平时不该抢注意力，出问题时必须抢。 */
-.dashboard-statusbar .freshness{margin-left:auto;white-space:nowrap;font-variant-numeric:tabular-nums}
-.dashboard-statusbar .freshness.is-stale{color:var(--warn-fg);font-weight:600}
+.overview-summary{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s-2);min-height:44px;padding:var(--s-2) var(--s-3);margin-bottom:var(--s-2);border:1px solid var(--border);border-left:3px solid var(--border-strong);border-radius:var(--r-md);background:var(--surface)}
+.dashboard-statusbar.overview-summary.has-work{border-left-color:var(--warn-fg)}
+.overview-summary .status-title{font:600 var(--t-md);margin-right:var(--s-3)}
+.overview-summary .status-warning{font:600 var(--t-md);color:var(--warn-fg)}
+.overview-summary .status-meta{display:flex;gap:var(--s-1) var(--s-3);flex-wrap:wrap;color:var(--text-muted);font:var(--t-sm);font-variant-numeric:tabular-nums}
+.dashboard-sources{margin:0 0 var(--s-3);color:var(--text-muted);font:var(--t-sm)}
+.dashboard-sources summary{width:fit-content;cursor:pointer;color:var(--accent)}
+.dashboard-sources ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:var(--s-1) var(--s-6);list-style:none;padding:0;margin:var(--s-2) 0}
+.dashboard-sources li{display:flex;flex-wrap:wrap;justify-content:space-between;border-bottom:1px solid var(--border);padding:var(--s-1) 0;font-variant-numeric:tabular-nums}
+.dashboard-sources .source-issue{color:var(--warn-fg);font-weight:600}
 .dashboard-columns{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(280px,1fr);gap:var(--s-4)}
 .dashboard-section-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--s-3);margin-bottom:var(--s-3)}
 .dashboard-section-head h2{margin:0;font:600 var(--t-md)}
@@ -252,7 +258,7 @@ tr.kbd-focus td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
 .matrix-a11y{margin-top:var(--s-3)}
 .matrix-a11y summary{cursor:pointer;color:var(--accent);font:var(--t-sm)}
 .matrix-a11y table{margin-top:var(--s-2);min-width:700px}
-.capacity-card{height:100%;display:flex;flex-direction:column;gap:var(--s-3)}
+.capacity-card{margin-bottom:var(--s-4);display:flex;flex-direction:column;gap:var(--s-3)}
 .capacity-stat{display:flex;align-items:baseline;justify-content:space-between;gap:var(--s-3)}
 .capacity-stat strong{font:600 var(--t-lg);font-variant-numeric:tabular-nums}
 .capacity-stat span{color:var(--text-muted);font:var(--t-sm);text-align:right}

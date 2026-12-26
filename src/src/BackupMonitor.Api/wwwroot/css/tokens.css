@@ -68,26 +68,6 @@
   --toast-fg:var(--ink-950);
   color-scheme:dark;
 }
-/* ── 暗色：未手动选择时跟随系统 ── */
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --bg:var(--ink-950); --surface:var(--ink-900); --surface-sunk:var(--ink-950);
-    --border:var(--ink-800); --border-strong:var(--ink-700);
-    --text:var(--ink-100); --text-muted:var(--ink-400); --text-faint:var(--ink-500);
-    --accent:#8b7ee8; --accent-hover:#9e93ee; --accent-weak:#211d3d; --accent-fg:var(--ink-950);
-    --ok-fg:#5cd69a;   --ok-bg:#0e2a1d;   --ok-bd:#1f5c3e;
-    --warn-fg:#f0c069; --warn-bg:#2e2113; --warn-bd:#6b4e1e;
-    --err-fg:#f58c84;  --err-bg:#2e1614;  --err-bd:#6e2e29;
-    --info-fg:#7fb8ed; --info-bg:#10222e; --info-bd:#24506e;
-    --primary:var(--accent); --primary-dark:var(--accent-hover);
-    --card:var(--surface); --muted:var(--text-muted);
-    --sidebar:var(--ink-950); --sidebar-bd:var(--ink-800); --sidebar-hover:var(--ink-800);
-    --ok:var(--ok-fg); --warn:var(--warn-fg); --err:var(--err-fg); --info:var(--info-fg);
-    --toast-fg:var(--ink-950);
-    color-scheme:dark;
-  }
-}
-
 /* ── 动效只用于状态变化/抽屉/Toast；尊重系统减少动效偏好 ── */
 @media (prefers-reduced-motion: reduce){
   *,*::before,*::after{animation:none !important;transition:none !important}

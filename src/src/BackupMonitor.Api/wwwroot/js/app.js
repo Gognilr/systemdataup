@@ -8,11 +8,9 @@ import {
 
 import { vLogin, vChangePassword } from './views/auth.js';
 
-/* ── 主题（P1 延续）：手动选择优先于系统偏好，持久化 ── */
+/* 首次访问使用浅色，保留手动选择。 */
 export function effTheme() {
-  const t = store.get('theme');
-  if (t === 'light' || t === 'dark') return t;
-  return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return store.get('theme') === 'dark' ? 'dark' : 'light';
 }
 export function applyTheme() {
   const t = effTheme();
@@ -20,9 +18,6 @@ export function applyTheme() {
   const b = document.getElementById('themeBtn');
   if (b) b.textContent = t === 'dark' ? '☀ 浅色' : '☾ 深色';
 }
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-  if (!store.get('theme')) applyTheme();
-});
 
 /* ── 信息架构（UI-REDESIGN §5）：按运维工作分组，而不是按 REST 端点排列 ── */
 /* 侧栏图标（实施方案 U2）。

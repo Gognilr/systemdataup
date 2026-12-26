@@ -64,3 +64,110 @@ test('console boot, session refresh and manual theme selection', async t => {
   await page.waitForSelector('.dashboard-statusbar');
   assert.equal(await theme(), 'dark');
 });
+
+test('empty installation, known zero and unconfigured channels are distinct', async t => {
+  const { page, responses, refresh } = await overview(t, { colorScheme: 'dark' });
+  const title = () => page.locator('.dashboard-statusbar').innerText();
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
+  assert.match(await title(), /暂无已知待办/);
+  responses['client-summary'] = { totalClients: 0, byStatus: [] };
+  responses['task-summary'].totalTasks = 0;
+  responses['task-summary'].lastSuccessfulUploadAt = null;
+  responses['notification-settings/status'].configured = false;
+  responses['config-backup/status'] = { latestExportedAt: null, overdue: true, overdueDays: 7 };
+  await refresh();
+  assert.match(await title(), /尚无监控对象/);
+  assert.match(await title(), /通知渠道未配置/);
+  assert.match(await title(), /配置备份从未导出/);
+  assert.doesNotMatch(await title(), /一切正常|✓/);
+});
+
+test('missing sources are named and cannot masquerade as empty data', async t => {
+  const { page, faults, responses, refresh } = await overview(t, { faults: {
+    'resource-overview': { status: 503 }, active: { status: 500 },
+    'config-backup/status': { status: 403 }, 'notification-settings/status': { status: 502 }
+  } });
+  const view = page.locator('#view');
+  const title = () => page.locator('.dashboard-statusbar').innerText();
+  assert.match(await title(), /4 个来源未核实/);
+  assert.doesNotMatch(await view.innerText(), /一切正常|还没有客户端上报|fixture-private/);
+  for (const text of ['正在传输', '通知渠道', '客户端资源', '配置备份', '无权限', '暂不可用'])
+    assert.ok((await view.innerText()).includes(text), text);
+  for (const key of Object.keys(faults)) delete faults[key];
+  faults['config-backup/status'] = { status: 400, code: 'NOT_SUPPORTED' };
+  responses['todo-summary'].missedBackups = { count: 2, items: [{ title: '测试任务' }] };
+  await page.locator('[data-retry-sources]').click();
+  await page.getByText(/不适用/).first().waitFor({ timeout: 4000 });
+  assert.doesNotMatch(await title(), /未核实/);
+  await refresh();
+  assert.match(await title(), /2 项需要关注/);
+  assert.match(await view.innerText(), /测试任务/);
+});
+
+test('stale evidence keeps its timestamp, permission loss clears visible details, recovery replaces them', async t => {
+  const { page, responses, faults, refresh } = await overview(t);
+  responses['todo-summary'].problematicTasks = { count: 1, items: [{ name: '上轮任务' }] };
+  await refresh();
+  const time = () => page.locator('[data-source="todo"] time').getAttribute('datetime', { timeout: 2000 });
+  const previous = await time();
+  faults['todo-summary'] = { status: 503 };
+  await refresh();
+  assert.equal(await time(), previous);
+  assert.match(await page.locator('.dashboard-statusbar').innerText(), /待办未核实/);
+  assert.match(await page.locator('#view').innerText(), /上轮任务/);
+  faults['todo-summary'] = { status: 403 };
+  await refresh();
+  assert.doesNotMatch(await page.locator('#view').innerText(), /上轮任务|没有待处理事项/);
+  delete faults['todo-summary'];
+  responses['todo-summary'].problematicTasks = { count: 0, items: [] };
+  await refresh();
+  assert.match(await page.locator('.dashboard-statusbar').innerText(), /暂无已知待办/);
+  assert.notEqual(await time(), previous);
+});
+
+test('first load can retry core failures and malformed success is unknown', async t => {
+  const { page, faults, responses, refresh } = await overview(t, { faults: {
+    'task-summary': { status: 503 }, 'todo-summary': { status: 503 }
+  } });
+  const title = () => page.locator('.dashboard-statusbar').innerText();
+  assert.match(await title(), /待办未核实/);
+  assert.doesNotMatch(await page.locator('#view').innerText(), /没有待处理事项|0 个备份任务|尚无成功入库/);
+  delete faults['task-summary'];
+  delete faults['todo-summary'];
+  responses['todo-summary'] = {};
+  await refresh();
+  assert.match(await title(), /待办未核实/);
+  assert.match(await title(), /1 个备份任务/);
+});
+
+test('elapsed time marks cached results as expired even when polling is delayed', async t => {
+  const { page, refresh } = await overview(t);
+  await page.evaluate(() => {
+    clearTimeout(window.App.timer);
+    const utc = Date.now();
+    Date.now = () => utc + 61000;
+  });
+  await page.locator('.status-warning').waitFor({ timeout: 3000 });
+  assert.match(await page.locator('#view').innerText(), /数据过期/);
+  assert.match(await page.locator('.dashboard-statusbar').innerText(), /待办未核实/);
+  await refresh();
+  assert.match(await page.locator('.dashboard-statusbar').innerText(), /暂无已知待办/);
+});
+
+test('an outstanding overview response cannot overwrite a different view', async t => {
+  const { page, refresh } = await overview(t);
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route('**/reports/task-summary', async route => {
+    await pending;
+    await route.fulfill({ status: 503, json: {} });
+  });
+  const request = page.waitForRequest('**/reports/task-summary');
+  const update = refresh();
+  await request;
+  await page.evaluate(() => { location.hash = '#/todo'; });
+  await page.locator('nav a.active[href="#/todo"]').waitFor({ timeout: 5000 });
+  release();
+  await update;
+  assert.equal(await page.locator('.dashboard-statusbar').count(), 0);
+});

@@ -59,7 +59,7 @@ function renderTodoQueue(summary) {
     .filter(row => row.count);
 
   if (!rows.length) {
-    return emptyState('ok', { title: '没有待处理事项', sub: `最后检查 ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}` });
+    return emptyState('ok', { title: '没有待处理事项', sub: '仅统计待办队列内的六类事项' });
   }
   // 服务端一次把 count 和前几条明细都给了，顺手把头两条的名字带出来：
   // 光一个数字看不出「是哪台机器」，还得点进去才知道该不该管。
@@ -119,7 +119,7 @@ function renderTrend(dailyUploads) {
     <div class="matrix-legend"><span>最近 ${esc(data.length)} 天</span><span>最高 ${esc(max)} 个备份集 / 日</span></div>`;
 }
 
-function renderCapacity(capacity, totalBytes, dailyUploads) {
+function renderCapacity(capacity, totalBytes) {
   const cap = capacity || {};
   const total = Number(cap.diskTotalBytes) || 0;
   const free = Number(cap.diskFreeBytes) || 0;
@@ -131,8 +131,6 @@ function renderCapacity(capacity, totalBytes, dailyUploads) {
     <div class="capacity-stat"><strong>${fmtBytesHtml(repository)}</strong><span>已入库仓库数据<br>${esc(diskText)}</span></div>
     <div class="capacity-meter" aria-label="仓库数据占磁盘容量 ${usedPercent.toFixed(1)}%"><span style="width:${usedPercent.toFixed(1)}%"></span></div>
     <div class="text-muted">${esc(fullText)}</div>
-    <div class="dashboard-section-head"><h2>入库趋势</h2><small>最近 14 天</small></div>
-    ${renderTrend(dailyUploads)}
   </div>`;
 }
 
@@ -198,140 +196,190 @@ function renderTransfers(rows) {
     ], top)}</section>`;
 }
 
-/* 未配通知渠道的常驻横幅（整改清单 R5）。
-
-   AlertingService.CreateDeliveriesForAsync 第一件事是读 system_settings 里的通知配置，
-   这行不存在就直接 return。新装的系统没人配过 → 所有告警只活在这个网页和客户端托盘气泡里，
-   而在此之前没有任何地方提示过「你还没配通知渠道」。
-   于是「告警系统装好了」和「告警一条都发不出去」在界面上长得一模一样。
-
-   刻意用**不可关闭的常驻横幅**，不用一次性 toast：关掉就等于回到静默，
-   而这条横幅描述的是一个持续存在的状态，不是一个事件。
-   读不到状态（端点失败、权限不足）时不显示——宁可漏提示，也不要在正常系统上挂一条假警报。 */
 function notificationBannerHtml(s) {
   if (!s || s.configured) return '';
-  return `<div class="notice warning">当前没有任何通知渠道，<strong>告警只会出现在本页面</strong>——
-    没有人盯着这个页面的时候，备份出事不会有任何人被通知到。
+  return `<div class="notice warning">未配置通知渠道，值班期间请主动查看告警。
     <a href="#/notifications">去配置通知渠道 →</a></div>`;
 }
 
-/* 上次配置备份（整改清单 R4）。
-   .bmbp 里是服务端密钥、客户端 CA 与整库转储——它丢了，仓库里的备份文件即使还在，
-   「哪个文件属于哪台机器、哪个任务、哪一天」也全没了，同时所有客户端身份作废。
-   导出是手动的（定板：不做定时自动导出），所以「上次是什么时候」必须写在人每天都看的这一页上；
-   从没导出过是最该被看见的状态，用告警色而不是灰字。 */
 function configBackupHtml(s) {
   if (!s) return '';
   const what = s.latestExportedAt
-    ? (s.ageDays === 0 ? '今天导出过' : `${s.ageDays} 天前`)
+    ? (s.ageDays === 0 ? '24 小时内导出过' : `${s.ageDays} 天前`)
     : '从未导出过';
   if (!s.overdue) {
-    return `<div class="notice text-muted">上次配置备份：${esc(what)} · <a href="#/settings">配置备份</a></div>`;
+    return `<div class="notice text-muted">最近配置包：${esc(what)} · <a href="#/settings">配置备份</a></div>`;
   }
-  return `<div class="notice warning">上次配置备份：<strong>${esc(what)}</strong>${s.latestExportedAt ? `，超过 ${esc(s.overdueDays)} 天阈值` : ''}。
-    配置备份包里是服务端密钥、客户端 CA 与整库转储，丢了就认不出仓库里的文件属于谁、也没有一个客户端还能连上。
+  return `<div class="notice warning">最近配置包：<strong>${esc(what)}</strong>${s.latestExportedAt ? `，超过 ${esc(s.overdueDays)} 天阈值` : ''}。
+    请核实配置包与仓库文件是否均有异机副本。
     <a href="#/settings">现在去导出一份 →</a></div>`;
 }
 
+// 每个来源独立保留最后一次成功响应。缓存仅属于当前视图，切页或重新登录不复用。
+const validCount = n => Number.isSafeInteger(n) && n >= 0;
+const rows = v => Array.isArray(v) && v.every(row => row && typeof row === 'object');
+const sources = [
+  ['clients', '客户端统计', 'reports/client-summary', v => validCount(v.totalClients) && rows(v.byStatus)
+    && v.byStatus.every(row => validCount(row.count) && typeof row.value === 'string')],
+  ['backups', '入库趋势', 'reports/backup-summary', v => rows(v.dailyUploads)],
+  ['tasks', '任务与容量', 'reports/task-summary', v => validCount(v.totalTasks) && Array.isArray(v.dates)
+    && rows(v.matrix) && v.matrix.every(row => rows(row.days))],
+  ['todo', '待办队列', 'reports/todo-summary', v => TODO_SECTIONS.every(({ key }) =>
+    validCount(v[key]?.count) && rows(v[key].items))],
+  ['resources', '客户端资源', 'clients/resource-overview?limit=50', rows],
+  ['transfers', '正在传输', 'upload-sessions/active', rows],
+  ['config', '配置备份', 'config-backup/status', v => typeof v.overdue === 'boolean'
+    && (v.latestExportedAt ? validCount(v.ageDays) : v.overdue)],
+  ['notify', '通知渠道', 'notification-settings/status', v => typeof v.configured === 'boolean']
+];
+
+async function readSource([key, , path, valid], previous) {
+  try {
+    const data = await api('/api/v1/admin/' + path, { signal: AbortSignal.timeout(15000) });
+    if (data == null || !valid(data)) throw new Error('invalid response');
+    return { data, at: Date.now() };
+  } catch (error) {
+    // 撤权后不能再展示缓存的明细。只有部署明确返回的 NOT_SUPPORTED 才属于不适用。
+    if (error.status === 403 || error.status === 401) return { issue: '无权限' };
+    if (key === 'config' && error.status === 400 && error.code === 'NOT_SUPPORTED')
+      return { unsupported: true };
+    return { ...previous, unsupported: false, issue: '暂不可用' };
+  }
+}
+
+function timeHtml(at) {
+  return `<time datetime="${new Date(at).toISOString()}">${fmtDT(at)}</time>`;
+}
+
+function sourceLabel(key, source) {
+  if (source.unsupported) return '当前部署不适用';
+  if (source.issue) return source.issue + (source.at && key === 'notify' ? (source.data.configured ? '，上次已配置' : '，上次未配置') : '');
+  const d = source.data;
+  switch (key) {
+    case 'clients': return `${d.totalClients} 台`;
+    case 'tasks': return `${d.totalTasks} 个任务`;
+    case 'todo': return `${todoTotal(d)} 项`;
+    case 'resources': return d.length ? `${d.length} 台已上报` : '无上报记录';
+    case 'transfers': return `${d.length} 条`;
+    case 'config': return !d.latestExportedAt ? '从未导出' : d.overdue ? '已超期' : '未超期';
+    case 'notify': return d.configured ? '已配置' : '未配置';
+    default: return '已更新';
+  }
+}
+
+function sourcePanel(state, missing, expanded) {
+  const lines = sources.map(([key, name]) => {
+    const s = state[key];
+    const time = s.at ? `最近成功 ${timeHtml(s.at)}` : '';
+    return `<li data-source="${key}"${s.issue ? ' class="source-issue"' : ''}>
+      <span>${name} · ${esc(sourceLabel(key, s))}</span><span>${time}</span></li>`;
+  });
+  return `<details class="dashboard-sources"${expanded || missing.length ? ' open' : ''}>
+    <summary>查看各来源状态和最近成功时间</summary><ul>${lines.join('')}</ul></details>
+    ${missing.length ? `<div class="notice warning">
+      <strong>数据未更新</strong>　${missing.map(([key, name]) => name + '（' + state[key].issue + '）').join('、')}
+      <button class="small" data-retry-sources>重试未更新来源</button></div>` : ''}`;
+}
+
+function showData(source, render) {
+  if (source.unsupported) return '<div class="text-muted">配置备份 · 当前部署不适用</div>';
+  if (!source.data) return `<div class="notice warning">${source.issue}，无法确认当前数据</div>`;
+  if (!source.issue) return render(source.data);
+  if (Array.isArray(source.data) && !source.data.length)
+    return `<div class="notice warning">${source.issue}，暂无可核实的记录</div>`;
+  return `<div class="notice warning">仅供参考，以下为 ${timeHtml(source.at)} 的历史数据</div>${render(source.data)}`;
+}
+
+function renderOverview(view, state) {
+  const { clients, backups, tasks, todo, resources, transfers, config, notify } = state;
+  const missing = sources.filter(([key]) => state[key].issue);
+  const todoCount = todo.issue ? null : todoTotal(todo.data);
+  const empty = !clients.issue && !tasks.issue && !clients.data.totalClients && !tasks.data.totalTasks;
+  const offline = clients.issue ? 0 : byValue(clients.data.byStatus, 'offline') + byValue(clients.data.byStatus, 'suspected_offline');
+  const warnings = [];
+  if (missing.length) warnings.push(`${missing.length} 个来源未核实`);
+  if (offline) warnings.push(`${offline} 台离线或疑似离线`);
+  if (!notify.issue && !notify.data.configured) warnings.push('通知渠道未配置');
+  if (!config.issue && config.data?.overdue)
+    warnings.push(config.data.latestExportedAt ? '配置备份已超期' : '配置备份从未导出');
+  if (!transfers.issue && transfers.data.some(row => row.stalled)) warnings.push('传输疑似卡住');
+  const title = todoCount === null ? '待办未核实' : todoCount ? `${todoCount} 项需要关注`
+    : empty ? '尚无监控对象' : '暂无已知待办';
+  const details = [];
+  if (clients.data) details.push(`${clients.issue ? '上次记录 ' : ''}${byValue(clients.data.byStatus, 'online')} 台在线`);
+  if (tasks.data) {
+    const prefix = tasks.issue ? '上次记录 ' : '';
+    details.push(prefix + tasks.data.totalTasks + ' 个备份任务');
+    details.push(prefix + (tasks.data.lastSuccessfulUploadAt
+      ? '最近可用备份入库 ' + fmtDT(tasks.data.lastSuccessfulUploadAt) : '暂无可用备份记录'));
+  }
+  const expanded = view.querySelector('.dashboard-sources')?.open;
+  const warning = warnings.length || todoCount;
+  view.innerHTML = `<div class="dashboard-statusbar overview-summary${warning ? ' has-work' : ''}">
+    <div role="status"><strong class="status-title">${title}</strong>
+      ${warnings.length ? `<span class="status-warning">${warnings.join(' · ')}</span>` : ''}</div>
+    <div class="status-meta">${details.map(d => `<span>${esc(d)}</span>`).join('')}
+      <span>待办上次更新 ${todo.at ? timeHtml(todo.at) : '尚无记录'}</span></div>
+    </div>
+    ${sourcePanel(state, missing, expanded)}
+    ${notify.issue ? '' : notificationBannerHtml(notify.data)}
+    ${config.issue ? '' : showData(config, configBackupHtml)}
+    ${transfers.data?.length ? showData(transfers, renderTransfers) : ''}
+    <div class="dashboard-columns">
+      <section class="card"><div class="dashboard-section-head"><h2>待办队列</h2><a href="#/todo">查看全部 →</a></div>
+        <div class="dashboard-todo">${todo.issue && !todoTotal(todo.data) ? '<div class="notice warning">待办未核实，请重试</div>' : showData(todo, renderTodoQueue)}</div></section>
+      <section class="card">${showData(tasks, data => renderCapacity(data.capacity, backups.data?.totalBytes))}
+        <div class="dashboard-section-head"><h2>入库趋势</h2><small>最近 14 天</small></div>
+        ${showData(backups, data => renderTrend(data.dailyUploads))}</section>
+    </div>
+    <section class="card"><div class="dashboard-section-head"><h2>客户端资源</h2><small>最近一次通信 · 告警与内存吃紧的排前</small></div>
+      ${showData(resources, renderClientResources)}</section>
+    <section class="card"><div class="dashboard-section-head"><h2>备份时序</h2><small>最近 14 天 · 任务按异常优先</small></div>
+      ${showData(tasks, renderMatrix)}</section>`;
+}
+
+LOADERS.overview = () => $('#view')?.refreshOverview?.();
+
 export async function vDashboard() {
   $('#app').innerHTML = shell('overview', '概览', loading());
-  await LOADERS.overview();
-}
+  const view = $('#view');
+  let state = {};
+  let inFlight = false;
+  const active = () => view.isConnected && location.hash.replace(/^#\/?/, '').split('/')[0] === 'overview';
 
-LOADERS.overview = async function () {
-  try {
-    // alert-summary 与 restore-requests?status=ready 此前只是为了在浏览器里凑待办计数，
-    // 待办改读服务端聚合后这两次往返都不再需要，首屏少两次请求。
-    //
-    // 六个一起发（实施方案 W2）。后两个原先串在 Promise.all 之后 await，
-    // 首屏因此是三波串行往返；而它们各自带着 .catch —— 那正说明它们是
-    // 「失败不阻断」的附加信息，本来就不该排在关键路径后面等。
-    const [clientSummary, backupSummary, taskSummary, todoSummary, clientResources, rawTransfers, configBackup, notifyStatus] =
-      await Promise.all([
-        api('/api/v1/admin/reports/client-summary'),
-        api('/api/v1/admin/reports/backup-summary'),
-        api('/api/v1/admin/reports/task-summary'),
-        api('/api/v1/admin/reports/todo-summary'),
-        // 资源列表失败不该把整个概览拖垮——它是附加视图，不是概览的前提。
-        api('/api/v1/admin/clients/resource-overview?limit=50').catch(() => []),
-        api('/api/v1/admin/upload-sessions/active').catch(() => []),
-        // 配置备份状态失败不阻断概览：它是附加信息，不是概览的前提
-        //（非一键部署形态下这个端点会直接 400，那是预期内的）。
-        api('/api/v1/admin/config-backup/status').catch(() => null),
-        api('/api/v1/admin/notification-settings/status').catch(() => null)
-      ]);
-    const transfers = rawTransfers || [];
-    // 横幅上的「N 项需要关注」与待办页横幅同源，两边不会再各报各的数。
-    const todoCount = todoTotal(todoSummary);
-    const online = byValue(clientSummary.byStatus, 'online');
-    const offline = byValue(clientSummary.byStatus, 'offline') + byValue(clientSummary.byStatus, 'suspected_offline');
-    const lastUpload = taskSummary.lastSuccessfulUploadAt ? `最近入库 ${fmtDT(taskSummary.lastSuccessfulUploadAt)}` : '尚无成功入库记录';
-
-    $('#view').innerHTML = `<div class="dashboard-statusbar${todoCount ? ' has-work' : ''}" role="status">
-      <span class="status-mark" aria-hidden="true">${todoCount ? '!' : '✓'}</span><strong class="status-title">${todoCount ? `${todoCount} 项需要关注` : '一切正常'}</strong>
-      <span class="status-meta"><span>${esc(online)} 台在线${offline ? ` · ${esc(offline)} 台离线或疑似离线` : ''}</span><span>${esc(lastUpload)}</span><span>${esc(taskSummary.totalTasks || 0)} 个备份任务</span>${freshnessHtml()}</span>
-    </div>
-    ${notificationBannerHtml(notifyStatus)}
-    ${configBackupHtml(configBackup)}
-    ${renderTransfers(transfers)}
-    <div class="dashboard-columns">
-      <section class="card"><div class="dashboard-section-head"><h2>待办队列</h2><a href="#/todo">查看全部 →</a></div><div class="dashboard-todo">${renderTodoQueue(todoSummary)}</div></section>
-      <section class="card">${renderCapacity(taskSummary.capacity, backupSummary.totalBytes, backupSummary.dailyUploads)}</section>
-    </div>
-    <section class="card"><div class="dashboard-section-head"><h2>客户端资源</h2><small>最近一次通信 · 告警与内存吃紧的排前</small></div>${renderClientResources(clientResources)}</section>
-    <section class="card"><div class="dashboard-section-head"><h2>备份时序</h2><small>最近 14 天 · 任务按异常优先</small></div>${renderMatrix(taskSummary)}</section>`;
-
-    startFreshnessTicker();
-    schedulePoll('overview', LOADERS.overview, POLL_MS);
-  } catch (e) {
-    // 刷新失败**不清空已有内容**：上一次的数字仍然比一屏错误信息有用。
-    // 只把新鲜度标成告警色——数据变旧本身就是需要被看见的状态。
-    // 首屏就失败时没有「已有内容」可留，那时才整屏报错。
-    if ($('#view') && $('#view').querySelector('.dashboard-statusbar')) {
-      markStale();
-      schedulePoll('overview', LOADERS.overview, POLL_MS);
-      return;
+  async function update(retryOnly = false) {
+    if (!active() || inFlight) return;
+    inFlight = true;
+    const retry = view.querySelector('[data-retry-sources]');
+    if (retry) retry.disabled = true;
+    try {
+      const selected = sources.filter(([key]) => !retryOnly || state[key]?.issue);
+      const updates = await Promise.all(selected.map(async spec =>
+        [spec[0], await readSource(spec, state[spec[0]])]));
+      if (!active()) return;
+      state = { ...state, ...Object.fromEntries(updates) };
+      renderOverview(view, state);
+    } finally {
+      inFlight = false;
+      if (active()) schedulePoll('overview', LOADERS.overview, POLL_MS);
     }
-    $('#view').innerHTML = `<div class="empty"><span class="e-glyph" aria-hidden="true">!</span><div class="e-title">概览加载失败</div><div class="e-sub">${esc(e.message)}</div></div>`;
   }
-};
 
-/* ── 数据新鲜度（实施方案 W5）───────────────────────────────────────────────
-
-   仪表要自己声明数据有多旧。挂在墙上显示器的概览页和刚打开的那个，
-   在此之前长得一模一样——而「这个数字是十分钟前的」恰恰是判断要不要相信它的前提。
-
-   秒数由一个 1 秒的计时器只更新那一个文本节点，不触发任何重排。 */
-function freshnessHtml() {
-  App.overviewFetchedAt = Date.now();
-  const t = new Date(App.overviewFetchedAt);
-  const p = x => String(x).padStart(2, '0');
-  return `<span class="freshness" id="freshness">`
-    + `<time datetime="${t.toISOString()}">更新于 ${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}</time>`
-    + ` · <span id="freshAge">刚刚</span></span>`;
-}
-
-function ageText(ms) {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 5) return '刚刚';
-  if (s < 60) return `${s} 秒前`;
-  const m = Math.round(s / 60);
-  return m < 60 ? `${m} 分钟前` : `${Math.round(m / 60)} 小时前`;
-}
-
-function markStale() {
-  document.getElementById('freshness')?.classList.add('is-stale');
-}
-
-function startFreshnessTicker() {
+  view.refreshOverview = () => update();
+  view.addEventListener('click', event => {
+    if (event.target.closest('[data-retry-sources]')) update(true);
+  });
   clearInterval(App.freshnessTimer);
   App.freshnessTimer = setInterval(() => {
-    const el = document.getElementById('freshAge');
-    // 概览已经不在屏幕上了（切页/重渲染），计时器自己收摊。
-    if (!el) { clearInterval(App.freshnessTimer); App.freshnessTimer = null; return; }
-    const age = Date.now() - (App.overviewFetchedAt || Date.now());
-    el.textContent = ageText(age);
-    // 超过三倍轮询间隔还没刷新成功，说明确实出问题了，不能再让它看起来是新鲜的。
-    if (age > POLL_MS * 3) markStale();
+    if (!active()) { clearInterval(App.freshnessTimer); App.freshnessTimer = null; return; }
+    let expired = false;
+    for (const s of Object.values(state)) {
+      if (!s.issue && s.at && Date.now() - s.at > POLL_MS * 3) {
+        s.issue = '数据过期';
+        expired = true;
+      }
+    }
+    if (expired) renderOverview(view, state);
   }, 1000);
+  await update();
 }
