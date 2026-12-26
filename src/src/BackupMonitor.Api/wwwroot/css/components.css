@@ -482,6 +482,7 @@ tr.kbd-focus td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
 .picker-item:last-child{border-bottom:0}
 .picker-item:hover{background:var(--surface-sunk)}
 .picker-item.is-on{background:var(--surface-sunk);box-shadow:inset 2px 0 0 var(--accent)}
+.picker-item-t{min-width:0;overflow-wrap:anywhere;font-weight:500}
 .picker-item-sub{color:var(--text-muted);font:var(--t-sm)}
 .picker-empty,.picker-more{padding:var(--s-3) var(--s-2);color:var(--text-muted);font:var(--t-sm);text-align:center}
 .picker-more{border-top:1px dashed var(--border)}
