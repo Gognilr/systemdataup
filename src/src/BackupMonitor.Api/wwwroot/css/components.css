@@ -915,3 +915,40 @@ tr:has(.cell-warn) .spark polyline{stroke:var(--warn-fg)}
   :is([data-duty="backups"],[data-duty="restores"]).content>:first-child{margin-top:var(--s-6)}
   [data-duty="backups"] .archive-table td:has(>b){width:21%}
 }
+
+/* 任务与计划：同一张表内保留路径、单元范围与操作。 */
+.schedule-table table{border:1px solid var(--border)}
+.schedule-table :is(th,td){padding:var(--s-2);overflow-wrap:anywhere}
+.schedule-table td b{font:600 var(--t-md)}
+.schedule-table td .sub{margin-top:2px}
+.schedule-table th:last-child{text-align:right;padding-right:var(--s-4)}
+.schedule-table td:last-child{width:1%}
+.schedule-table td .duty-actions{justify-content:flex-end}
+.modal:has([name=sourcePath]) [name=sourcePath]{font-family:var(--font-mono)}
+.modal:has([data-act]) .dirsel{white-space:normal;overflow-wrap:anywhere}
+.modal:has([data-act]) .mfoot{flex-wrap:wrap}
+.modal:has(#planPool) .planpick-name{min-width:0}
+.modal:has([name=sourcePath]) .frow[hidden]{display:none}
+.schedule-table .mono,.modal .kv .mono{white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--font-mono)}
+.schedule-table .duty-actions{flex-wrap:nowrap;gap:var(--s-1);white-space:nowrap}
+.schedule-table .act-menu[data-above] .act-menu-pop{top:auto;bottom:calc(100% + var(--s-1))}
+.schedule-table [data-scope] summary{color:var(--accent);cursor:pointer;font:var(--t-sm)}
+.schedule-table tr:focus-within{background:var(--surface-sunk)}
+.schedule-table [aria-busy=true]{opacity:.65;cursor:progress}
+[data-duty=tasks] .schedule-table td:nth-child(4){width:23%}
+[data-duty=plans] .schedule-table td:nth-child(2){width:23%}
+[data-duty=plans] .schedule-table td:nth-child(5){width:22%}
+@container duty (min-width:1600px){
+  .schedule-table :is(th,td){padding-inline:var(--s-4)}
+  .schedule-table .duty-actions{gap:var(--s-2)}
+}
+@container duty (max-width:1050px){
+  .schedule-table{overflow:auto}
+  .schedule-table table{min-width:1050px}
+}
+.modal:has([name=sourcePath]),.modal:has(#planPool){width:900px}
+.modal:has([name=sourcePath],#planPool) .mbody{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-3) var(--s-4);padding:var(--s-1)}
+.modal:has([name=sourcePath],#planPool) .mbody>.frow{margin:0;min-width:0}
+.modal:has([name=sourcePath],#planPool) .mbody>:is(.fadv,[data-static],:has([name=sourcePath],[name=scanSchedule])){grid-column:1/-1}
+.modal:has([name=sourcePath],#planPool) .hint{font:var(--t-sm)}
+.planpick-name,.modal:has([data-act]) .wiz-title{overflow-wrap:anywhere}

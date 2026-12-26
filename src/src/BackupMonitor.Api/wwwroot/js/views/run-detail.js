@@ -42,25 +42,38 @@ export function runTitle(run) {
 }
 
 /* 打开一次执行的详情。onChange 在取消成功后回调，让调用页刷新自己的列表。 */
-export async function openRunModal(runId, { onChange } = {}) {
+export async function openRunModal(runId, { onChange, current = () => true, allowCancel = true } = {}) {
   let run;
   try { run = await api(`/api/v1/admin/execution-runs/${runId}`); }
   catch (e) { errToast(e); return; }
 
-  const ov = openModal(`执行详情：${runTitle(run)}`, await runBodyHtml(run), { wide: true });
-  attachCancelButton(ov, run, runId, onChange);
+  const html = await runBodyHtml(run);
+  if (!current()) return;
+  const ov = openModal(`执行详情：${runTitle(run)}`, html, { wide: true });
+  if (allowCancel) attachCancelButton(ov, run, runId, onChange);
 
   // 这个弹窗原先是一张静态快照：打开的那一刻是什么样，之后就一直是什么样。
   // 而它恰恰是人盯着看「这次计划跑到第几项了」的地方——pending 项的「说明」列
   // 永远是空的，看起来就像卡住了。跑完就停下来，不做无谓的轮询。
+  if (!['pending','running'].includes(run.status)) return;
+  let request = 0;
   const timer = setInterval(async () => {
+    const version = ++request;
     if (!ov.isConnected) { clearInterval(timer); return; }
     let fresh;
     try { fresh = await api(`/api/v1/admin/execution-runs/${runId}`); }
     catch (e) { return; }   // 一次抖动不该把已经显示出来的内容抹掉
 
     const mbody = ov.querySelector('.mbody');
-    if (mbody) mbody.innerHTML = await runBodyHtml(fresh);
+    const html = await runBodyHtml(fresh);
+    if (!ov.isConnected || version !== request) return;
+    const expanded = new Set([...mbody.querySelectorAll('[data-unit][open]')].map(el => el.dataset.unit));
+    const focus = document.activeElement.closest('[data-unit]')?.dataset.unit;
+    const top = mbody.scrollTop;
+    mbody.innerHTML = html;
+    for (const el of mbody.querySelectorAll('[data-unit]')) el.open = expanded.has(el.dataset.unit);
+    if (focus) mbody.querySelector(`[data-unit="${CSS.escape(focus)}"] summary`)?.focus({ preventScroll: true });
+    mbody.scrollTop = top;
     if (fresh.status !== 'pending' && fresh.status !== 'running') {
       clearInterval(timer);
       ov.querySelector('.mfoot [data-run-cancel]')?.remove();
@@ -89,7 +102,7 @@ export async function runBodyHtml(run) {
   const cmdOf = new Map(rosters.map(r => [r.item.id, r.cmd]));
 
   const unitsHtml = rosters.filter(r => r.html).map(r => `
-    <details class="fadv">
+    <details class="fadv" data-unit="${esc(r.item.id)}">
       <summary>${esc(r.item.taskName)} · 业务单元</summary>
       ${r.html}
     </details>`).join('');

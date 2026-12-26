@@ -167,6 +167,7 @@ App.batch = async function (key, actIdx) {
 
   // 选中的行里有做不了这个动作的（已注销的机器不能刷新指标、不能再注销一次），
   // 就只对做得了的那些执行，并把跳过了几个说出来——闷声跳过等于让人以为都做了。
+  if (act.runSelection) return act.runSelection(st.selected.slice());
   const rows = batchSelectedRows(key);
   let ids = st.selected.slice();
   let skipped = 0;
@@ -298,10 +299,18 @@ function runActOnce(el) {
     .finally(() => {
       IN_FLIGHT_ACTS.delete(key);
       // 动作跑完时列表往往已经重渲染过，原来那个 DOM 节点不在文档里了——
-      // 对已经脱离文档的节点解锁是无害的空操作，新渲染出来的按钮本来就是可用的。
+      // 同步解锁同一对象的列表和抽屉副本。
       if (keepFocus) el.removeAttribute('aria-disabled');
       else el.disabled = false;
       el.removeAttribute('aria-busy');
+      if (keepFocus) {
+        document.querySelectorAll('[data-preserve-action-focus] [data-ui-action="act"][aria-busy]').forEach(button => {
+          if (key === `${button.dataset.view}:${button.dataset.action}:${button.dataset.id || ''}`) {
+            button.removeAttribute('aria-disabled');
+            button.removeAttribute('aria-busy');
+          }
+        });
+      }
       if (afterLoader) LOADERS[afterLoader]?.();
     });
 }
@@ -315,7 +324,8 @@ export function syncInFlightButtons(root = document) {
   root.querySelectorAll('[data-ui-action="act"]').forEach(el => {
     const key = `${el.dataset.view}:${el.dataset.action}:${el.dataset.id || ''}`;
     if (!IN_FLIGHT_ACTS.has(key)) return;
-    el.disabled = true;
+    if (el.closest('[data-preserve-action-focus]')) el.setAttribute('aria-disabled', 'true');
+    else el.disabled = true;
     el.setAttribute('aria-busy', 'true');
   });
 }

@@ -860,7 +860,7 @@ let drawerEl = null, drawerRestore = null, drawerOnClose = null;
 function escCloseDrawer(e) { if (e.key === 'Escape') closeDrawer(); }
 function trapTab(e) {
   if (e.key !== 'Tab' || !drawerEl) return;
-  const f = [...drawerEl.dr.querySelectorAll('button,a[href],input,select,textarea,[tabindex]:not([tabindex="-1"])')].filter(x => !x.disabled && x.offsetParent !== null);
+  const f = [...drawerEl.dr.querySelectorAll('button,a[href],input,select,textarea,summary,[tabindex]:not([tabindex="-1"])')].filter(x => !x.disabled && x.offsetParent !== null);
   if (!f.length) return;
   const first = f[0], last = f[f.length - 1];
   if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
@@ -1055,7 +1055,7 @@ export function searchPickerHtml(id, { multi = false, placeholder = '输入名�
 /* 返回 { selected() } —— 单选返回 raw 或 null，多选返回 raw 数组。
    调用方拿到的是搜索结果里的原始对象，不是 id：后续步骤（比如按 agentVersion
    决定能不能浏览目录）需要整条记录，只回 id 会逼调用方再查一次。 */
-export function initSearchPicker(root, id, { search, multi = false, onChange = null } = {}) {
+export function initSearchPicker(root, id, { search, multi = false, onChange = null, clearOnInput = false } = {}) {
   const box = root.querySelector(`[data-picker="${id}"]`);
   const input = box.querySelector('.picker-input');
   const list = box.querySelector('.picker-list');
@@ -1127,7 +1127,16 @@ export function initSearchPicker(root, id, { search, multi = false, onChange = n
   };
 
   let timer = null;
-  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
+  input.addEventListener('input', () => {
+    if (clearOnInput && !multi) {
+      seq++;
+      single = null;
+      list.replaceChildren();
+      notify();
+    }
+    clearTimeout(timer);
+    timer = setTimeout(run, 250);
+  });
   list.addEventListener('click', ev => {
     const row = ev.target.closest('.picker-item');
     if (row) choose(row);

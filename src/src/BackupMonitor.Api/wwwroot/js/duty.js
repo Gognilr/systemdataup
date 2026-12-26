@@ -96,7 +96,7 @@ function mountDuty(key, title, html, st = App.state[key]) {
       e.stopPropagation();
       if (e.key === 'Escape') { e.preventDefault(); closeModal(ov); }
       if (e.key !== 'Tab') return;
-      const nodes = [...ov.querySelectorAll('button:enabled,a[href],input:enabled,select:enabled,textarea:enabled,summary')]
+      const nodes = [...ov.querySelectorAll('button:enabled,a[href],input:enabled,select:enabled,textarea:enabled,summary,[role="option"][tabindex="0"]')]
         .filter(el => el.getClientRects().length);
       if (document.activeElement === (e.shiftKey ? nodes[0] : nodes.at(-1))) {
         e.preventDefault();
@@ -129,7 +129,7 @@ function pollDuty(view, interval, load) {
     const button = view.querySelector('[data-refresh]');
     button.setAttribute('aria-busy', 'true');
     try {
-      await Promise.all([load(active), view.detail?.refresh()]);
+      await Promise.all([load(active), view.detail?.refresh?.()]);
     } finally {
       if (active()) {
         button.removeAttribute('aria-busy');
