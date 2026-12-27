@@ -1012,3 +1012,40 @@ section.run-step .run-step-head::before{content:'·'}
   .watch-table{overflow:auto}
   .watch-table table{min-width:1030px}
 }
+
+/* 存储设置与保留策略 */
+#storageBody,.policy-intro{margin-top:var(--s-4);overflow-wrap:anywhere}
+#storageBody .card,.policy-intro{padding:var(--s-4) var(--s-6);border-radius:var(--r-lg);min-width:0}
+.store-pair,.store-stats,.policy-steps{display:grid;gap:var(--s-4);grid-template-columns:repeat(2,minmax(0,1fr))}
+.store-stats,.policy-steps{grid-template-columns:repeat(3,minmax(0,1fr))}
+.store-stats>div+div,.policy-steps>div+div{border-left:1px solid var(--border);padding-left:var(--s-4)}
+.store-stats strong{display:block;font:600 var(--t-lg);margin:var(--s-1) 0}
+.store-stats small,.store-save,.policy-steps p,#storageBody .capacity-stat strong small{font:var(--t-sm);color:var(--text-muted)}
+#storageBody header,.policy-intro header,.store-save{display:flex;gap:var(--s-2);align-items:center;flex-wrap:wrap}
+#storageBody header,.policy-intro header{justify-content:space-between;margin-bottom:var(--s-3)}
+#storageBody h2,.policy-intro h2,[data-duty=retention] .duty-results h2{font:600 var(--t-lg);margin:0}
+#storageBody .capacity-card{margin-bottom:var(--s-3)}
+#storageBody code{display:block;font-family:var(--font-mono);padding:var(--s-1) 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#storageBody .storage-path-input{margin:var(--s-2) 0 var(--s-1)}
+#storageBody [role=alert]:not(:empty),.store-draft:not(:empty){color:var(--warn-fg);margin:var(--s-2) 0}
+#storageBody #st_limit{width:90px}
+.store-save{margin-top:var(--s-3)}
+.store-save span{margin-right:auto}
+#reverifyCard label{display:block;margin-top:var(--s-2)}
+#reverifyCard .form-grid input{display:block;margin-top:var(--s-1);width:100%}
+#cfgBackupCard .hint{margin:var(--s-3) 0}
+body:has([data-duty=settings],[data-duty=retention]) .modal{overflow-wrap:anywhere}
+#dpick .dirpath,#dpick .dname{white-space:normal;overflow-wrap:anywhere;overflow:visible;height:auto}
+.policy-steps{margin:var(--s-3) 0}
+.policy-steps p,.policy-intro details p{margin-top:var(--s-1)}
+.policy-intro summary{cursor:pointer;color:var(--accent);font:var(--t-sm)}
+[data-duty=retention] .watch-table td:first-child{width:23%}
+[data-duty=retention] .watch-table td{padding-block:var(--s-1)}
+.modal:has([name=keepLastCount]){width:620px}
+.store-save button[hidden]{display:none}
+.modal:has([name=keepLastCount]) .fadv[open]::details-content{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 var(--s-3)}
+
+@container duty (min-width:1600px){
+  #storageBody .card,.policy-intro{padding:var(--s-6)}
+  .store-stats,.policy-steps{gap:var(--s-6)}
+}
