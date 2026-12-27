@@ -1049,3 +1049,42 @@ body:has([data-duty=settings],[data-duty=retention]) .modal{overflow-wrap:anywhe
   #storageBody .card,.policy-intro{padding:var(--s-6)}
   .store-stats,.policy-steps{gap:var(--s-6)}
 }
+
+/* 通知与客户端升级 */
+#notificationBody .notification-settings,.notification-rules,.upgrade-fields{
+  display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:var(--s-4);margin-top:var(--s-4)}
+.notification-settings section:first-child{grid-row:span 2}
+#notificationBody .card{margin:0;overflow-wrap:anywhere}
+#notificationBody header h3,#notificationBody .cat-filter{margin:0}
+.notification-settings .duty-actions{margin-top:var(--s-3)}
+.notification-settings .frow{margin:var(--s-3) 0 0}
+.notification-settings .cat-filter summary{margin-top:var(--s-2)}
+.notification-settings .duty-title>span{margin-left:auto}
+#nwrap td:last-child{width:23%}
+#nwrap td:first-child{width:18%}
+#nwrap td:nth-child(2){width:16%}
+#ug_focus,#ug_form,#ug_result:not(:empty){margin-top:var(--s-4)}
+#ug_list td:last-child{width:272px;white-space:nowrap}
+#ug_list td:last-child button{white-space:nowrap;max-width:none}
+.upgrade-record .cell-warn,#nwrap .cell-warn{color:var(--warn-fg)}
+#ug_list td:nth-child(2){width:15%}
+#ug_list td:nth-child(3){width:27%}
+#ug_list tr[aria-current=true] td{background:var(--accent-weak)}
+#ug_list button[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
+.upgrade-record{min-width:0;overflow-wrap:anywhere}
+.upgrade-record .status,#nwrap .status{white-space:normal}
+.upgrade-record td:first-child{width:17%}
+.upgrade-record td:last-child{width:29%}
+.upgrade-record .duty-results b,[data-duty="upgrades"] .duty-results b{color:var(--text)}
+.upgrade-record .duty-results button:first-of-type{margin-left:auto}
+.upgrade-fields .picker-list{max-height:260px}
+@container duty (max-width:900px){
+  #notificationBody .notification-settings,.notification-rules,.upgrade-fields{grid-template-columns:1fr}
+}
+.drawer.wide:has(.upgrade-record){width:min(1080px,92vw)}
+.upgrade-fields .picker-chip{max-width:100%;overflow-wrap:anywhere}
+.upgrade-fields .picker-chip-x{flex:none}
+.upgrade-fields .picker-item-sub{margin-left:auto;overflow-wrap:anywhere}
+.upgrade-fields .picker-item-t{flex:1}
+.upgrade-fields .frow:first-child{margin-top:0}
+.upgrade-record th{white-space:normal}
