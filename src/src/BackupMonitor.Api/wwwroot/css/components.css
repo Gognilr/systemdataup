@@ -1088,3 +1088,42 @@ body:has([data-duty=settings],[data-duty=retention]) .modal{overflow-wrap:anywhe
 .upgrade-fields .picker-item-t{flex:1}
 .upgrade-fields .frow:first-child{margin-top:0}
 .upgrade-record th{white-space:normal}
+
+/* 审计、身份验证和客户端登记 */
+.login-wrap .login-shell{width:min(820px,96vw);background:var(--surface);border:1px solid var(--border)}
+.login-shell .login-brand{width:42%;padding:var(--s-8);background:var(--surface-sunk);color:var(--text);border-right:1px solid var(--border)}
+.login-shell .brand-name{display:flex;align-items:center;gap:var(--s-2);color:var(--text)}
+.login-shell .brand-sub,.login-shell .brand-hint,.login-shell .brand-facts dt{color:var(--text-muted);font:var(--t-sm)}
+.login-shell .brand-facts dd{font:var(--t-body);font-family:var(--font-mono);font-size:12px;color:var(--text);overflow-wrap:anywhere;word-break:normal}
+.login-shell .login-box{width:auto;min-width:0;flex:1;border:0;padding:var(--s-8)}
+.login-box .primary{width:100%;margin-top:var(--s-3)}
+.login-box .text-error{font:var(--t-sm);overflow-wrap:anywhere}
+.login-box [aria-invalid=true]{border-color:var(--err-fg)}
+@media(max-width:720px){.login-shell .login-brand{width:auto;border-right:0}}
+.audit-query{display:grid;width:100%;grid-template-columns:minmax(205px,2fr) 1fr 1fr 1fr auto auto;gap:var(--s-3);align-items:end}
+.audit-query label{display:grid;gap:var(--s-1);font:var(--t-sm);color:var(--text-muted)}
+.audit-query input,.audit-query select{width:100%;min-width:0}
+#audit_lookup:not(:empty){margin:var(--s-3) 0}
+[data-duty=audit] #vwrap table,#rt_wrap table{table-layout:fixed}
+[data-duty=audit] #vwrap th:first-child{width:158px}
+[data-duty=audit] #vwrap th:nth-child(2){width:15%}
+[data-duty=audit] #vwrap th:nth-child(4){width:18%}
+[data-duty=audit] #vwrap th:nth-child(5){width:12%}
+[data-duty=audit] #vwrap th:last-child{width:80px}
+.audit-record,.token-issued{overflow-wrap:anywhere}
+.audit-record .sub{display:block;color:var(--text-muted)}
+.audit-record dl{display:grid;grid-template-columns:92px minmax(0,1fr);margin:var(--s-4) 0}
+.audit-record :is(dt,dd){padding:var(--s-2) 0;border-bottom:1px solid var(--border);margin:0}
+.audit-record dt{color:var(--text-muted)}
+.audit-record h3,.token-issued h3{margin:var(--s-3) 0 var(--s-2)}
+.token-issued p{margin-bottom:var(--s-3)}
+#rt_wrap th:first-child{width:24%}
+#rt_wrap th:nth-child(3){width:15%}
+#rt_wrap th:nth-child(4){width:11%}
+#rt_wrap th:nth-child(7){width:82px}
+#rt_wrap .status{white-space:normal}
+[data-duty=registration-tokens] .duty-tools label{display:flex;align-items:center;gap:var(--s-2)}
+[data-duty=registration-tokens] #rt_inactive{width:auto}
+@container duty (max-width:920px){.audit-query{grid-template-columns:repeat(3,minmax(0,1fr))}}
+/* 审计抽屉退场的 200ms 内，原列表和下一路由已可操作。 */
+.drawer:not(.open):has(.audit-record),.drawer-ov:not(.open):has(+ .drawer .audit-record){pointer-events:none}
