@@ -538,7 +538,9 @@ function setupOverviewNavigation(layout) {
       setOpen(false);
     }
   });
-  const reset = () => {
+  const reset = event => {
+    // 与值守页一致，切换宽度后延迟到达的通知不应关闭刚展开的导航。
+    if (event.matches && nav.hasAttribute('data-mobile-open')) return;
     nav.removeAttribute('data-mobile-open');
     toggle.setAttribute('aria-expanded', 'false');
     if (screen.matches && nav.contains(document.activeElement)) toggle.focus();

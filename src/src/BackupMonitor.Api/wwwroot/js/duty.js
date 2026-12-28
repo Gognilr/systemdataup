@@ -65,7 +65,9 @@ function mountDuty(key, title, html, st = App.state[key]) {
     nav.toggleAttribute('data-mobile-open', open);
     toggle.setAttribute('aria-expanded', String(open));
   }
-  const reset = () => {
+  const reset = event => {
+    // 断点通知可能晚于本次展开操作，不能撤销刚发生的键盘或鼠标选择。
+    if (event?.matches && nav.hasAttribute('data-mobile-open')) return;
     if (mobile.matches && nav.contains(document.activeElement)) toggle.focus();
     menu(false);
   };
