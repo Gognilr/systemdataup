@@ -2,6 +2,7 @@
 using System.Text.Json;
 using BackupMonitor.Core.Entities.System;
 using BackupMonitor.Core.Enums;
+using BackupMonitor.Infrastructure.Common;
 using BackupMonitor.Infrastructure.Data;
 using BackupMonitor.Shared.Exceptions;
 using BackupMonitor.Shared.Models.Admin;
@@ -280,15 +281,14 @@ public class StorageSettingsService : IStorageSettingsService
             else if (!dto.Writable)
                 dto.Problem = "目录存在但服务账户无法写入，请检查 NTFS 权限";
 
-            var drive = new DriveInfo(Path.GetPathRoot(full)!);
-            if (drive.IsReady)
+            if (VolumeCapacity.Read(full) is { } capacity)
             {
-                dto.FreeBytes = drive.AvailableFreeSpace;
-                dto.TotalBytes = drive.TotalSize;
+                dto.FreeBytes = capacity.FreeBytes;
+                dto.TotalBytes = capacity.TotalBytes;
             }
-            else
+            else if (dto.Problem is null)
             {
-                dto.Problem = $"驱动器 {drive.Name} 未就绪";
+                dto.Problem = "无法读取所在卷的容量";
             }
         }
         catch (Exception ex)

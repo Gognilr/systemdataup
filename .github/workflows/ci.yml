@@ -1,40 +1,77 @@
-# CI：build + test，push 与 PR 都执行（DEV-PROMPTS 提示词 3 / OPEN-ISSUES #3）。
-# 测试依赖 Docker（Testcontainers 启动一次性 PostgreSQL 容器），ubuntu-latest 运行器自带。
 name: ci
 on: [push, pull_request]
+permissions:
+  contents: read
+
 jobs:
   server-build-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
         with: { dotnet-version: '8.0.x' }
-      # Ubuntu validates the portable API/test graph. Windows-only Agent/Tray projects
-      # are built in the native Windows job below instead of relying on EnableWindowsTargeting.
-      - run: dotnet build src/src/BackupMonitor.Api/BackupMonitor.Api.csproj -c Release --nologo
-      - run: dotnet test src/tests/BackupMonitor.Infrastructure.Tests/BackupMonitor.Infrastructure.Tests.csproj -c Release --nologo
+      - run: dotnet --info
+      - run: dotnet build src/src/BackupMonitor.Api -c Release --nologo
+      # PG16 Testcontainers runs production migrations against a new database.
+      - run: dotnet test src/tests/BackupMonitor.Postgres.Tests -c Release --nologo --logger "trx;LogFileName=postgres.trx" --results-directory artifacts/tests
+      - shell: pwsh
+        run: ./scripts/Assert-TestRun.ps1 artifacts/tests/postgres.trx 43
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: postgres-trx
+          path: artifacts/tests/*.trx
+          if-no-files-found: error
 
   windows-agent-build:
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      BACKUPMONITOR_TEST_LOCAL_POSTGRES: '1'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
         with: { dotnet-version: '8.0.x' }
-      - run: dotnet build src/agent/BackupMonitor.Agent/BackupMonitor.Agent.csproj -c Release --nologo
-      - run: dotnet build src/agent/BackupMonitor.Agent.Tray/BackupMonitor.Agent.Tray.csproj -c Release --nologo
-      # 审查 §06：两个双击 EXE 是整个「局域网一键交付」故事的载体，此前不在 CI 里，
-      # 任何一个编译中断都不会被发现。
-      - run: dotnet build src/agent/BackupMonitor.Agent.Setup/BackupMonitor.Agent.Setup.csproj -c Release --nologo
-      - run: dotnet build src/server/BackupMonitor.Server.Setup/BackupMonitor.Server.Setup.csproj -c Release --nologo
+      - run: dotnet --info
+      - run: dotnet build src/BackupMonitor.sln -c Release --nologo
+      - name: Locate PostgreSQL 16 binaries for the isolated fixture
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:ProgramFiles 'PostgreSQL/16'
+          if (!(Test-Path "$root/bin/initdb.exe")) {
+            $pg = (Get-Content -Raw scripts/payload-lock.json | ConvertFrom-Json).postgresql
+            $archive = Join-Path $env:RUNNER_TEMP $pg.archiveName
+            Invoke-WebRequest $pg.url -OutFile $archive -MaximumRetryCount 2
+            if ((Get-FileHash $archive).Hash -ne $pg.sha256) { throw 'PostgreSQL checksum mismatch' }
+            $dest = Join-Path $env:RUNNER_TEMP 'test-pg'
+            Expand-Archive $archive -DestinationPath $dest
+            $root = Join-Path $dest 'pgsql'
+          }
+          & "$root/bin/postgres.exe" --version
+          "BACKUPMONITOR_POSTGRES_ROOT=$root" >> $env:GITHUB_ENV
+      # Run both entire projects unfiltered on the native Windows Desktop runtime.
+      - run: dotnet test src/tests/BackupMonitor.Agent.Tests -c Release --no-build --logger "trx;LogFileName=agent.trx" --results-directory artifacts/tests
+      - run: dotnet test src/tests/BackupMonitor.Infrastructure.Tests -c Release --no-build --logger "trx;LogFileName=infrastructure.trx" --results-directory artifacts/tests
+      - shell: pwsh
+        run: |
+          ./scripts/Assert-TestRun.ps1 artifacts/tests/agent.trx 54
+          ./scripts/Assert-TestRun.ps1 artifacts/tests/infrastructure.trx 803
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-trx
+          path: artifacts/tests/*.trx
+          if-no-files-found: error
 
-  # 审查 §06：CI 此前完全不检查前端（2,945 行 JS/CSS）。
-  # P1-4 那种「CSS 里根本不存在的类」用一个最简单的引用检查就能拦住。
   frontend-check:
-    runs-on: ubuntu-latest
+    # Match the supported Chromium dependency image for our locked Playwright.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: '20' }
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: '24' }
 
       - name: ES 模块语法检查
         working-directory: src/src/BackupMonitor.Api/wwwroot
@@ -54,10 +91,17 @@ jobs:
           grep -rhoE 'class="[^"$]*"' index.html js/ \
             | sed -E 's/class="([^"]*)"/\1/' | tr ' ' '\n' \
             | grep -vE '^$' | sort -u > /tmp/used.txt
-          missing=$(comm -23 /tmp/used.txt /tmp/defined.txt || true)
+          missing=$(comm -23 /tmp/used.txt /tmp/defined.txt)
           if [ -n "$missing" ]; then
             echo "以下 class 在 CSS 中没有定义："
             echo "$missing"
             exit 1
           fi
           echo "CSS 类引用检查通过"
+
+      - name: Chromium console checks
+        working-directory: src/tests/console
+        run: |
+          npm ci
+          npx playwright install --with-deps --only-shell chromium
+          npm test

@@ -1,128 +1,413 @@
-/* js/views/settings.js —— 存储设置：备份存到哪、上传暂存放哪
- *
- * 这两个目录以前只在服务端安装向导里问一次，装完就没有任何界面能看、能改。
- * 于是"我的备份到底存到哪去了"这个最基本的问题，得去翻 system_settings 表才有答案。 */
+/* 存储设置 · 目录和复查分别提交，容量只使用各自的卷数据。 */
 import { api } from '../api.js';
-import { $, esc, fmtBytes, toast, errToast, openModal, closeModal, skeleton } from '../ui.js';
-import { shell, loading } from '../app.js';
+import { App, LOADERS } from '../state.js';
+import { $, esc, fmtDT, toast, confirmModal, openModal, closeModal, skeleton } from '../ui.js';
+import { can, failure, isCurrent, mountDuty, repaint } from '../duty.js';
+import { read, allPages } from './storage-scope.js';
 
-/* 取值来源：让人一眼看出当前生效的路径是谁给的——自己配的、配置文件里的、还是兜底默认值。 */
-const SOURCE_LABEL = {
-  database: '管理端配置',
-  configuration: 'appsettings 配置文件',
-  default: '未配置，使用程序目录下的默认位置'
-};
+const source = { database: '管理端配置', configuration: 'appsettings 配置文件', default: '程序默认目录' };
+const valid = n => Number.isSafeInteger(n) && n >= 0;
+const count = n => valid(n) ? n : '未知';
+const ageLimit = 60000;
+const stamp = () => fmtDT(new Date().toISOString());
 
-/* 服务端主机名。管理页面多半不是在服务器本机上打开的，而这一页所有路径、
-   目录选择器列出的所有磁盘，指的都是服务端那台机器——必须写出来是哪台。 */
-let serverHostname = '';
+function bytes(n) {
+  if (!valid(n)) return '未知';
+  const units = ['B','KiB','MiB','GiB','TiB','PiB'];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return Number(n.toFixed(2)) + ' ' + units[i];
+}
+
+function volume(path, title, expired) {
+  const { freeBytes: free, totalBytes: total } = path;
+  if (expired) return '<p class="cell-warn">容量快照过旧，请刷新核对</p>';
+  if (free == null || total == null) return '<p class="hint">卷容量未知</p>';
+  if (!valid(total) || !total || !valid(free) || free > total)
+    return '<p class="cell-warn">卷容量数据异常，无法计算使用率</p>';
+
+  // 与总览相同，避免接近边界时将非零余量显示为已满。
+  const used = total - free;
+  const percent = used / total * 100;
+  const label = free && percent >= 99.95 ? '<100%' : used && percent < 0.05 ? '<0.1%' : Number(percent.toFixed(1)) + '%';
+  const critical = free / total <= 0.05;
+  const risk = free === 0 ? '已满' : critical ? '余量 ≤ 5%' : '';
+  return `<div class="capacity-card${critical ? ' is-critical' : ''}">
+    <div class="capacity-stat"><strong>${esc(label)}<small> 已用</small></strong>
+      <span class="capacity-free">${risk}　剩余 ${bytes(free)}</span></div>
+    <div class="capacity-meter" role="meter" aria-label="${title}所在卷已用比例" aria-valuemin="0" aria-valuemax="100"
+      aria-valuenow="${percent}" aria-valuetext="${esc(label)}"><span style="width:${percent}%"></span></div>
+    <div class="capacity-caption">已用 ${bytes(used)} / 共 ${bytes(total)}</div>
+  </div>`;
+}
+
+function pathCard(key, title, note) {
+  return `<article class="card">
+    <header><h2>${title}</h2><span id="${key}Health"></span></header>
+    <div id="${key}Volume"></div>
+    <div id="${key}Path"></div>
+    <div class="storage-path-input">
+      <input id="st_${key}" aria-label="${title}配置值" data-root="${key}" class="mono" placeholder="留空使用配置文件或程序默认目录">
+      <button data-pick="st_${key}" data-focus="pick-${key}" data-title="${title}">浏览…</button>
+    </div>
+    <div class="hint">${note}</div>
+    <div class="store-draft" id="${key}Draft"></div>
+  </article>`;
+}
+
+function settingsHtml() {
+  return `<section class="duty-head"><div class="duty-title"><h1>存储设置</h1><span id="serverName"></span></div>
+    <div class="duty-tools"><span id="storageAt"></span><button data-refresh>刷新</button></div></section>
+    <div id="storageBody">
+      <div id="storageError" role="alert"></div>
+      <div id="storageForm" hidden>
+        <div class="store-pair">
+          ${pathCard('repo','备份存放目录','新备份写入此处，已入库文件留在原路径。')}
+          ${pathCard('stage','上传暂存目录','分块先写入这里，提交后清理。请留足最大单份备份所需空间。')}
+        </div>
+        <div class="store-stats card">
+          <div>全库可用备份 · 逻辑量<strong id="logical">读取中…</strong><small>按文件大小合计，可跨卷</small></div>
+          <div>回收站 · 逻辑占用<strong id="recycle">读取中…</strong><small>仍保留文件，实际释放量未知</small></div>
+          <div>仓库目录实占<strong>未提供</strong><small>卷已用包含同卷的其他文件</small></div>
+        </div>
+        <div id="storageRisk"></div>
+        <section class="card">
+          <header><h2>同时上传上限</h2><span id="uploadUsage"></span></header>
+          <div class="duty-tools">
+            <label for="st_limit">会话数上限（1–64）</label>
+            <input id="st_limit" type="number" min="1" max="64" step="1" placeholder="不变">
+            <span>每个业务单元占一个上传名额，预检不占用。新上限从下次取名额起生效。</span>
+          </div>
+          <div class="store-save"><span id="stStatus" role="status"></span>
+            <button id="st_reset" hidden>恢复生效值</button>
+            <button class="primary" id="st_save">保存设置</button></div>
+        </section>
+      </div>
+      <div class="store-pair">
+        <section class="card" id="cfgBackupCard">${skeleton(3)}</section>
+        <section class="card" id="reverifyCard">
+          <header><h2>备份定期复查</h2><span id="rvCurrent"></span></header>
+          <div id="rvError" role="alert"></div>
+          <div id="rvForm" hidden>
+            <p class="hint">按最久未复查优先重算 SHA-256，检查入库后损坏、误删或加密。复查会占用磁盘读取带宽。</p>
+            <label><input type="checkbox" id="rv_enabled"> 启用定期复查</label>
+            <div class="form-grid">
+              <label>间隔小时（1–720）<input id="rv_interval" type="number" min="1" max="720" required></label>
+              <label>每轮份数（1–200）<input id="rv_batch" type="number" min="1" max="200" required></label>
+            </div>
+            <div class="store-save"><span id="rvStatus" role="status"></span>
+              <button id="rv_reset" hidden>恢复生效值</button><button id="rv_save">保存复查设置</button></div>
+          </div>
+        </section>
+      </div>
+    </div>`;
+}
+
+function showPath(key, path, title, expired) {
+  const ok = path.exists === true && path.writable === true;
+  const health = ok ? '目录可写' : path.exists === false ? '未找到目录' : path.writable === false ? '不可写' : '可写性未知';
+  $('#' + key + 'Health').innerHTML = `<span class="status status--${ok ? 'ok' : 'wait'}">${health}</span>`;
+  $('#' + key + 'Volume').innerHTML = volume(path, title, expired);
+  $('#' + key + 'Path').innerHTML = `<div class="hint">当前生效 · ${esc(source[path.source] || '来源未知')}</div>
+    <code>${esc(path.effectivePath || '路径未知')}</code>
+    ${path.problem ? `<p class="cell-warn">${esc(path.problem)}</p>` : ''}`;
+}
+
+function showStorage(s, expired) {
+  $('#serverName').textContent = '服务端 · ' + (s.serverHostname || '主机名未知');
+  showPath('repo', s.repository, '仓库', expired);
+  showPath('stage', s.staging, '暂存', expired);
+  const full = valid(s.activeUploads) && s.maxConcurrentUploadsTotal > 0 && s.activeUploads >= s.maxConcurrentUploadsTotal;
+  $('#uploadUsage').textContent = `当前在传 ${count(s.activeUploads)} / ${count(s.maxConcurrentUploadsTotal)}${full ? ' · 已达上限' : ''}`;
+  const reasons = [];
+  if (s.backupSetsOutsideRoot > 0)
+    reasons.push(`当前仓库根之外有 ${count(s.backupSetsOutsideRoot)} 份备份。旧文件不会随配置迁移，自动清理仅能删除当前根内的文件。`);
+  if (!valid(s.inFlightUploads)) reasons.push('在途会话数未知，暂不可修改目录。');
+  else if (s.inFlightUploads)
+    reasons.push(`${s.inFlightUploads} 个传输未结束，目录已锁定，可单独调整上限。<a href="#/transfers">查看传输</a>`);
+  $('#storageRisk').innerHTML = reasons.length ? `<div class="notice warning">${reasons.join('<br>')}</div>` : '';
+}
+
+async function totals(view, current) {
+  async function statistic(selector, permission, load) {
+    const el = view.querySelector(selector);
+    if (!can(permission)) { el.textContent = '无权限'; return; }
+    el.textContent = '读取中…';
+    try {
+      const value = await load();
+      if (current()) el.textContent = value;
+    } catch (e) { if (current()) el.textContent = failure(e); }
+  }
+  await Promise.all([
+    statistic('#logical', 'tasks.read', async () => {
+      const { capacity } = await read('reports/task-summary');
+      // measuredAt 是报表卷的时间，不能用报表卷覆盖生效路径的独立读数。
+      const at = capacity?.measuredAt;
+      if (at && (!Number.isFinite(Date.parse(at)) || Date.parse(at) > Date.now()))
+        return bytes(capacity?.repositoryBytes) + ' · 报表卷时间异常';
+      const old = at && Date.now() - Date.parse(at) > ageLimit;
+      return bytes(capacity?.repositoryBytes) + (old ? ' · 报表卷采样过旧' : '');
+    }),
+    statistic('#recycle', 'backups.read', async () => {
+      const rows = await allPages('backups/groups?status=recycle_bin', r => r.clientId && r.taskId && r.clientId + '/' + r.taskId, current);
+      if (!rows.every(r => valid(r.totalBytes))) return '未知';
+      return bytes(rows.reduce((sum, r) => sum + r.totalBytes, 0));
+    })
+  ]);
+}
+
+// 同一页面两个独立表单。刷新只回填未改字段。编辑期间服务端也改了同一字段时保留草稿，提示核对。
+function bindForm(view, { prefix, path, form, error, values, describe, payload, confirm }) {
+  const root = view.querySelector(form);
+  const warning = view.querySelector(error);
+  const status = $('#' + prefix + 'Status');
+  const save = $('#' + prefix + '_save');
+  const reset = $('#' + prefix + '_reset');
+  const controls = [...root.querySelectorAll('input')];
+  const value = el => el.type === 'checkbox' ? el.checked : el.value;
+  const set = (el, next) => {
+    if (el.type === 'checkbox') el.checked = next;
+    else if (el.value !== next) el.value = next;
+  };
+  let submitted;
+  let data, baseline, version = 0, pending = false, readable = false, conflict = false;
+  const current = () => isCurrent(view);
+  const dirty = el => el.validity.badInput || value(el) !== baseline[el.id];
+  function update(message = '') {
+    const locked = prefix === 'st' && data?.inFlightUploads !== 0;
+    const pathChanged = controls.some(el => el.dataset.root && dirty(el));
+    const changed = controls.some(dirty);
+    if (!changed) conflict = false;
+    reset.hidden = !changed;
+    reset.disabled = pending || !readable;
+    save.disabled = pending || !readable || (locked && pathChanged);
+    for (const el of controls) {
+      el.disabled = pending || (locked && el.dataset.root);
+      if (el.dataset.root) {
+        const key = el.dataset.root;
+        root.querySelector(`[data-pick="${el.id}"]`).disabled = el.disabled;
+        $('#' + key + 'Draft').textContent = dirty(el)
+          ? '未保存 · ' + (el.value.trim() || '清除指定路径，回退至配置文件或默认目录') : '';
+      }
+    }
+    status.textContent = message || (locked && pathChanged ? '目录草稿已保留，请等待解锁或恢复生效值。'
+      : conflict ? '生效配置已变化，请核对未保存的输入。'
+      : changed ? '有未保存的修改' : prefix === 'st' ? '路径留空使用回退配置。保存时建目录并试写。' : '');
+  }
+  root.addEventListener('input', () => update());
+  reset.onclick = () => {
+    for (const el of controls) set(el, baseline[el.id]);
+    update();
+    save.focus();
+  };
+  async function load(saved = false) {
+    if (!current() || (pending && !saved)) return;
+    const token = ++version;
+    warning.textContent = data ? '' : '正在读取…';
+    try {
+      const result = await read(path);
+      if (!current() || token !== version) return;
+      const next = values(result);
+      const adjusted = saved && controls.some(el => submitted[el.id] !== next[el.id]
+        && !(el.id === 'st_limit' && submitted[el.id] === ''));
+      for (const el of controls) {
+        if (baseline && !saved && dirty(el)) {
+          if (baseline[el.id] !== next[el.id]) conflict = true;
+        } else set(el, next[el.id]);
+      }
+      data = result;
+      baseline = next;
+      readable = true;
+      describe(data);
+      root.hidden = false;
+      warning.textContent = '';
+      if (saved) pending = false;
+      update(adjusted ? '服务端回读与提交值不同，已显示实际生效值，请核对。' : saved ? '已保存 · 已回读服务端当前值' : '');
+    } catch (e) {
+      if (!current() || token !== version) return;
+      if (e.status === 403) {
+        root.hidden = true;
+        if (prefix === 'st') {
+          view.querySelector('#storageBody').innerHTML = '<div class="duty-empty" role="alert">无权限读取存储设置</div>';
+          view.querySelector('#serverName').textContent = '';
+          view.querySelector('#storageAt').textContent = '';
+          view.disposed = true;
+          view.querySelector('[data-refresh]').onclick = () => vSettings();
+          return;
+        }
+        $('#rvCurrent').textContent = '';
+      }
+      readable = false;
+      pending = false;
+      warning.textContent = (saved ? '已提交，回读失败。' : '') + '配置读取' + failure(e)
+        + (data ? '，上次快照仅供核对，草稿已保留。请刷新。' : '，请刷新。');
+      if (data) update();
+    }
+  }
+  save.onclick = async () => {
+    if (pending || !readable || !current() || !can('system.manage')) return;
+    for (const el of controls) if (!el.reportValidity()) return;
+    const body = payload();
+    const message = confirm(data, body);
+    const token = ++version;
+    if (message && !await confirmModal(message)) return;
+    if (!current() || token !== version) return;
+    submitted = Object.fromEntries(controls.map(el => [el.id, value(el)]));
+    pending = true;
+    update('正在保存…');
+    try {
+      await api('/api/v1/admin/' + path, { method:'PUT', body });
+      if (!current()) return;
+      await load(true);
+    } catch (e) {
+      if (!current()) return;
+      pending = false;
+      warning.textContent = '保存失败 · ' + e.message;
+      update('输入已保留');
+    }
+    if (current() && document.activeElement === document.body) (save.disabled ? view.querySelector('[data-refresh]') : save).focus({preventScroll:true});
+  };
+  return load;
+}
+
+function storageForm(view) {
+  let expiry;
+  for (const button of view.querySelectorAll('[data-pick]')) {
+    button.onclick = async () => {
+      const input = $('#' + button.dataset.pick);
+      const original = input.value;
+      const picked = await pickDirectory(button.dataset.title, input.value.trim(), view.hostname);
+      if (picked && isCurrent(view) && !input.disabled && input.value === original) {
+        input.value = picked;
+        input.dispatchEvent(new Event('input', {bubbles:true}));
+      }
+    };
+  }
+  return bindForm(view, {
+    prefix:'st', path:'storage-settings', form:'#storageForm', error:'#storageError',
+    values: s => ({
+      st_repo:s.repository.configuredPath ?? '', st_stage:s.staging.configuredPath ?? '',
+      st_limit:String(s.maxConcurrentUploadsTotal ?? '')
+    }),
+    describe(s) {
+      view.hostname = s.serverHostname;
+      $('#storageAt').textContent = '读取于 ' + stamp();
+      showStorage(s, false);
+      clearTimeout(expiry);
+      expiry = setTimeout(() => { if (isCurrent(view)) showStorage(s, true); }, ageLimit);
+      const seq = view.statistics = Symbol();
+      totals(view, () => isCurrent(view) && view.statistics === seq);
+    },
+    payload: () => ({
+      repositoryPath: $('#st_repo').value.trim() || null, stagingPath: $('#st_stage').value.trim() || null,
+      maxConcurrentUploadsTotal: $('#st_limit').value === '' ? null : Number($('#st_limit').value)
+    }),
+    confirm(s, body) {
+      const changes = [];
+      if (body.repositoryPath !== (s.repository.configuredPath || null))
+        changes.push('备份存放目录 → ' + (body.repositoryPath || '回退配置'));
+      if (body.stagingPath !== (s.staging.configuredPath || null))
+        changes.push('上传暂存目录 → ' + (body.stagingPath || '回退配置'));
+      return changes.length && `确认修改服务端 ${s.serverHostname || ''} 的存储路径？${changes.join('。')}。保存时会创建并试写指定目录。新备份按新路径写入，旧备份留在原处，根外文件无法自动清理。可再次修改配置。`;
+    }
+  });
+}
+
+function reviewForm(view) {
+  return bindForm(view, {
+    prefix:'rv', path:'reverify-settings', form:'#rvForm', error:'#rvError',
+    values:s => ({rv_enabled:s.enabled, rv_interval:String(s.intervalHours), rv_batch:String(s.batchSize)}),
+    describe(s) {
+      $('#rvCurrent').textContent = `生效中 · ${s.enabled ? '启用' : '停用'} · 每 ${s.intervalHours} 小时 ${s.batchSize} 份`;
+    },
+    payload:() => ({enabled:$('#rv_enabled').checked, intervalHours:Number($('#rv_interval').value), batchSize:Number($('#rv_batch').value)}),
+    confirm:(s, body) => s.enabled && !body.enabled && '停用全库定期复查？后台将停止生成复查工作项。可重新启用，仍可手动重新校验。'
+  });
+}
+
+function backupPanel(view) {
+  const card = view.querySelector('#cfgBackupCard');
+  let version = 0, busy = false;
+  async function load() {
+    if (!isCurrent(view) || busy) return;
+    const token = ++version;
+    try {
+      const s = await read('config-backup/status');
+      if (!isCurrent(view) || token !== version) return;
+      const latest = s.latestExportedAt
+        ? `${fmtDT(s.latestExportedAt)} · ${esc(s.latestFileName)} · ${bytes(s.latestSizeBytes)}`
+        : s.packageCount === 0 ? '尚无导出包' : '导出时间未知';
+      repaint(view, () => {
+        card.innerHTML = `<header><h2>配置备份包</h2>
+          <span class="status status--${s.overdue ? 'wait' : 'mut'}">${s.overdue ? '需要导出' : '手动导出'} · 提醒阈值 ${count(s.overdueDays)} 天</span></header>
+          <p>最近导出　${latest}</p><code>${esc(s.directory || '目录未知')}</code>
+          <p class="hint">含服务端密钥、客户端 CA、HTTPS 证书和数据库，备份文件需另行保存。请将配置包安全转存到其他机器。</p>
+          ${s.lastRemoteExport?.status === 'failed' ? '<p class="cell-warn">上次远程导出失败，请核对服务端记录。</p>' : ''}
+          <div class="duty-tools"><button id="cb_export">立即导出</button>
+          <button id="cb_download" ${s.packageCount > 0 ? '' : 'disabled'}>下载最近一份</button>
+          <span>一次性链接 · 限时有效</span></div>`;
+        $('#cb_export').onclick = () => request(false, s);
+        $('#cb_download').onclick = () => request(true, s);
+      }, false);
+    } catch (e) {
+      if (isCurrent(view) && token === version) card.textContent = '配置备份状态' + failure(e) + '，请刷新';
+    }
+  }
+  async function request(download, s) {
+    if (busy || !can('system.manage')) return;
+    const token = ++version;
+    const action = download ? '申请一次性限时链接并下载服务端签发时最新的配置备份包？已下载的副本无法撤回。'
+      : `导出配置备份包到服务端 ${s.directory || '配置目录'}？会在服务端创建包含私钥及数据库的文件，请妥善转存。`;
+    if (!await confirmModal(action) || !isCurrent(view) || token !== version) return;
+    busy = true;
+    const btn = $(download ? '#cb_download' : '#cb_export');
+    const label = btn.textContent;
+    card.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    btn.textContent = download ? '正在申请…' : '正在导出…';
+    try {
+      const result = await api('/api/v1/admin/config-backup/' + (download ? 'download-token' : 'export'), { method:'POST' });
+      if (!isCurrent(view)) return;
+      if (download) {
+        if (!/^\/api\/v1\/config-backup-downloads\/[A-Za-z0-9_-]+$/.test(result.downloadUrl)) throw new Error();
+        window.location.href = result.downloadUrl;
+      } else if (result.status === 'succeeded') toast('配置备份包已导出，请下载并异机保管', 'ok');
+      else toast('已收到导出响应，请核对最新状态');
+    } catch {
+      if (isCurrent(view)) toast(download ? '下载申请失败，请核对权限和可用配置包' : '导出未确认，请核对服务端状态', 'err');
+    } finally {
+      busy = false;
+      if (isCurrent(view)) {
+        btn.textContent = label;
+        $('#cb_export').disabled = false;
+        $('#cb_download').disabled = !(s.packageCount > 0);
+        if (!download) await load();
+        if (isCurrent(view) && document.activeElement === document.body)
+          card.querySelector(download ? '#cb_download' : '#cb_export')?.focus({preventScroll:true});
+      }
+    }
+  }
+  return load;
+}
 
 export async function vSettings() {
-  $('#app').innerHTML = shell('settings', '存储设置', `<div id="storageBody">${loading()}</div>`);
-  await render();
+  App.state.settings ??= {};
+  const allowed = can('system.manage');
+  const view = mountDuty('settings','存储设置', allowed ? settingsHtml()
+    : '<div id="storageBody"><div role="alert" class="duty-empty">无权限读取存储设置</div></div>');
+  if (!view || !allowed) return;
+  const loaders = [storageForm(view), reviewForm(view), backupPanel(view)];
+  const refresh = async () => {
+    if (!isCurrent(view)) return;
+    await Promise.all(loaders.map(load => load()));
+    if (isCurrent(view)) repaint(view, () => {});
+  };
+  LOADERS.settings = refresh;
+  view.querySelector('[data-refresh]').onclick = refresh;
+  await refresh();
 }
 
-async function render() {
-  const body = $('#storageBody');
-  try {
-    const s = await api('/api/v1/admin/storage-settings');
-    serverHostname = s.serverHostname || '';
-    // 有传输没结束时两个目录不能改（服务端同样会拒绝）。锁在输入框上而不是等点保存再报错：
-    // 目录是要一层层浏览着挑出来的，挑完一整轮再被告知"现在不能改"，那一轮就白做了。
-    const locked = (s.inFlightUploads || 0) > 0;
-    body.innerHTML = `<div class="card">
-      <p class="text-muted">备份文件最终存放在「备份存放目录」下，按 <code>主机名\\任务名\\备份时间</code> 分层，每份备份带一个 <code>manifest.json</code> 文件清单。上传过程中的分块先落在「上传暂存目录」，校验通过后才搬进正式目录，因此两个目录建议放在不同磁盘。</p>
-      <div class="notice">这里的路径都是<strong>服务端 ${esc(serverHostname || '本机')}</strong> 上的目录，不是你当前这台电脑的。从别的电脑打开管理页面时，「浏览…」列出的同样是服务器上的磁盘。</div>
 
-      ${locked
-        ? `<div class="notice warning">当前有 ${esc(s.inFlightUploads)} 个传输还没结束，两个目录暂时不能改：正在传的备份是按现在的暂存目录找断点续传的，已经传完、正在入库的那几份也正往现在的备份目录里搬——这时候换目录，它们会找不到已经传上来的数据。到<a href="#/transfers">「传输中」</a>页面等它们跑完，或者在那里把它们取消掉，再回来改。下面的「同时上传的备份数上限」不受影响，随时可以改。</div>`
-        : ''}
-
-      ${pathBlock('repo', '备份存放目录', s.repository, 'D:\\BackupRepository', '备份最终存这里。改完之后，新备份写入新目录，已经入库的备份仍留在原来的位置，不会被移动，也不会丢。', locked)}
-      ${pathBlock('stage', '上传暂存目录', s.staging, 'D:\\BackupStaging', '只放上传过程中的临时分块，提交后自动清理。要留出足够空间容纳单份最大的备份。', locked)}
-
-      ${uploadLimitBlock(s)}
-
-      ${s.backupSetsOutsideRoot
-        ? `<div class="notice warning">有 ${esc(s.backupSetsOutsideRoot)} 份已入库备份不在当前备份存放目录之内（通常是因为改过路径）。这些备份仍然可以查看和恢复，但保留策略到期时无法自动删除它们的文件——需要人工把老目录搬到新目录下，或者手动清理。</div>`
-        : ''}
-
-      <button class="primary" id="st_save">保存设置</button>
-      <span class="tip">留空表示不指定，由配置文件或程序目录下的 data 子目录兜底。保存前会实地建目录并试写一个文件，写不进去会直接报错，不会等到下次备份才发现。</span>
-    </div>
-    <div class="card" id="cfgBackupCard">${loading()}</div>
-    <div class="card" id="reverifyCard">${loading()}</div>`;
-
-    $('#st_save').addEventListener('click', save);
-    body.querySelectorAll('[data-pick]').forEach(btn => {
-      btn.addEventListener('click', () => pickInto(btn.dataset.pick, btn.dataset.title));
-    });
-    renderConfigBackup();
-    renderReverify();
-  } catch (e) {
-    body.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
-  }
-}
-
-/* 同时上传的备份数上限。
-   它放在存储设置里而不是别处，是因为这道闸管的就是「服务端暂存盘同时被几路读写」——
-   跟上传暂存目录是同一件事的两面。
-
-   这个值此前只存在于 system_settings 表里，界面上没有任何入口：
-   备份计划一起跑几台服务器时，「为什么这台一直在等」这个问题在界面上无从回答，
-   而答案往往就是这个数字。 */
-function uploadLimitBlock(s) {
-  const limit = s.maxConcurrentUploadsTotal;
-  const active = s.activeUploads || 0;
-  return `<h3>同时上传的备份数上限</h3>
-    <dl class="storage-facts">
-      <dt>当前上限</dt><dd>${esc(limit)} 份</dd>
-      <dt>此刻在传</dt><dd>${esc(active)} 份${active >= limit ? ' <span class="status status--wait">已顶到上限</span>' : ''}</dd>
-    </dl>
-    <div class="frow"><label>上限（1–64）</label>
-      <input id="st_limit" type="number" min="1" max="64" step="1" value="${esc(limit)}">
-      <div class="hint">数的是<strong>上传会话</strong>，一个业务单元算一份——U8 一台机器 18 个账套时，这 18 份各算各的。
-        客户端是一条一条传的，所以一台服务器同时只占一份名额，这个数实际上约等于「最多允许几台客户端同时往上传」。
-        扫描（预检）不占名额。调大会让暂存盘同时被更多路读写，受益的是带宽、代价是磁盘 IO 和暂存空间。</div>
-    </div>`;
-}
-
-/* 一个存储根的展示块：当前生效值 + 磁盘余量 + 可写性 + 输入框 + 浏览按钮。
-   输入框故意不回填"生效路径"，只回填管理员显式配过的值——
-   否则清空配置（回落到默认）这件事就没法在界面上表达了。 */
-function pathBlock(id, title, p, placeholder, note, locked) {
-  const disk = p.freeBytes != null && p.totalBytes != null
-    ? `剩余 ${fmtBytes(p.freeBytes)} / 共 ${fmtBytes(p.totalBytes)}`
-    : '容量未知';
-  const health = p.problem
-    ? `<span class="status status--wait">${esc(p.problem)}</span>`
-    : `<span class="status status--ok">目录可写</span>`;
-
-  return `<h3>${esc(title)}</h3>
-    <dl class="storage-facts">
-      <dt>当前生效</dt><dd><code class="dirpath">${esc(p.effectivePath)}</code></dd>
-      <dt>取值来源</dt><dd>${esc(SOURCE_LABEL[p.source] || p.source)}</dd>
-      <dt>磁盘</dt><dd>${esc(disk)} ${health}</dd>
-    </dl>
-    <div class="frow"><label>${esc(title)}</label>
-      <div class="storage-path-input">
-        <input id="st_${id}" class="mono" value="${esc(p.configuredPath || '')}" placeholder="${esc(placeholder)}"${locked ? ' disabled' : ''}>
-        <button class="small" data-pick="st_${id}" data-title="${esc(title)}"${locked ? ' disabled' : ''}>浏览…</button>
-      </div>
-      <div class="hint">${esc(note)}${locked ? '<strong>有传输没结束，暂时不能改。</strong>' : ''}</div>
-    </div>`;
-}
-
-/* ── 目录选择器 ──
-   服务端本机的目录树。手敲路径的问题不在于麻烦，而在于敲错一个字符不会有任何报错——
-   备份会安安静静地写进另一个目录，等到要恢复时才发现。 */
-async function pickInto(inputId, title) {
-  const input = $('#' + inputId);
-  const picked = await pickDirectory(title, input.value.trim());
-  if (picked) input.value = picked;
-}
-
-function pickDirectory(title, startPath) {
+function pickDirectory(title, startPath, serverHostname) {
   return new Promise(resolve => {
     let settled = false;
     let current = null;         // 当前所在目录，null 表示磁盘列表
@@ -138,13 +423,14 @@ function pickDirectory(title, startPath) {
     const okBtn = ov.querySelector('[data-ok]');
 
     okBtn.addEventListener('click', () => {
+      if (!snapshot || okBtn.disabled) return;
       const target = selected || current;
       if (!target) { toast('请先选择一个目录', 'err'); return; }
       // 新建子目录名留空就是选中当前目录本身。目录不必事先存在——
       // 保存设置时会建出来，所以这里不需要一个"新建文件夹"的写接口。
       const extra = newName.trim();
       finish(extra ? joinPath(target, extra) : target);
-      closeModal();
+      closeModal(ov);
     });
 
     ov.addEventListener('click', async ev => {
@@ -167,15 +453,22 @@ function pickDirectory(title, startPath) {
 
     let snapshot = null;
 
+    let version = 0;
     async function load(path) {
+      const token = ++version;
+      selected = current = null;
+      okBtn.disabled = true;
       bodyEl().innerHTML = `<div class="hint">正在读取 ${path ? esc(path) : '磁盘列表'}…</div>${skeleton(4)}`;
       try {
         const query = path ? `?path=${encodeURIComponent(path)}` : '';
-        snapshot = await api(`/api/v1/admin/storage-settings/browse${query}`);
+        const data = await read(`storage-settings/browse${query}`);
+        if (!ov.isConnected || version !== token) return;
+        snapshot = data;
         current = snapshot.path || null;
         selected = current;
         paint();
       } catch (e) {
+        if (!ov.isConnected || version !== token) return;
         snapshot = null;
         bodyEl().innerHTML = `<div class="empty">${esc(e.message)}</div>
           <div class="dirbar"><button class="small" data-dact="drives">回到磁盘列表</button></div>`;
@@ -184,6 +477,9 @@ function pickDirectory(title, startPath) {
 
     function paint() {
       if (!snapshot) return;
+      okBtn.disabled = !(selected || current);
+      const scroll = ov.querySelector('.dirtree')?.scrollTop || 0;
+      const refocus = document.activeElement?.dataset.dact === 'select';
       const notes = [];
       if (snapshot.truncated) notes.push('这个目录下的子目录太多，只列出了一部分。');
       if (snapshot.deniedCount) notes.push(`有 ${snapshot.deniedCount} 个子目录没有访问权限，未能列出。`);
@@ -196,7 +492,7 @@ function pickDirectory(title, startPath) {
         <div class="dnode${selected === e.path ? ' is-picked' : ''}">
           <button class="dname" data-dact="select" data-path="${esc(e.path)}">${esc(e.name)}</button>
           ${e.isDrive && e.freeBytes != null
-            ? `<span class="dmeta">剩余 ${fmtBytes(e.freeBytes)} / 共 ${fmtBytes(e.totalBytes)}</span>`
+            ? `<span class="dmeta">剩余 ${bytes(e.freeBytes)} / 共 ${bytes(e.totalBytes)}</span>`
             : ''}
           <button class="small" data-dact="open" data-path="${esc(e.path)}">打开</button>
         </div>`).join('');
@@ -212,11 +508,13 @@ function pickDirectory(title, startPath) {
         ${notes.map(n => `<div class="hint">${esc(n)}</div>`).join('')}
         <div class="dirtree">${rows || '<div class="empty">这个目录下没有子目录</div>'}</div>
         <div class="frow" style="margin-top:12px">
-          <label>在选中目录下新建子目录（可选）</label>
+          <label for="dpick_new">在选中目录下新建子目录（可选）</label>
           <input id="dpick_new" class="mono" value="${esc(newName)}" placeholder="如 BackupRepository">
           <div class="hint">目录不必事先存在，保存设置时会自动创建。</div>
         </div>
         <div class="hint">当前选中：<code class="dirpath" data-dpreview>${esc(previewPath())}</code></div>`;
+      ov.querySelector('.dirtree').scrollTop = scroll;
+      if (refocus) ov.querySelector('.is-picked .dname')?.focus({preventScroll:true});
     }
 
     /* 点"选择此目录"最终会得到哪个路径——把它一直摆在眼前，
@@ -235,141 +533,4 @@ function pickDirectory(title, startPath) {
 /* 拼接 Windows 路径：只负责补一个反斜杠，真正的合法性由服务端在保存时判定。 */
 function joinPath(base, name) {
   return base.replace(/[\\/]+$/, '') + '\\' + name.replace(/^[\\/]+/, '');
-}
-
-async function save() {
-  const btn = $('#st_save');
-  btn.disabled = true;
-  try {
-    await api('/api/v1/admin/storage-settings', { method: 'PUT', body: {
-      repositoryPath: $('#st_repo').value.trim() || null,
-      stagingPath: $('#st_stage').value.trim() || null,
-      // 留空按「不改」提交 null，而不是当成 0：路径和并发共用一个表单，
-      // 把空输入框翻译成一个具体数字会在人没打算动它的时候把它改掉。
-      maxConcurrentUploadsTotal: $('#st_limit').value.trim() === '' ? null : Number($('#st_limit').value)
-    } });
-    toast('存储设置已保存', 'ok');
-    await render();
-  } catch (e) {
-    errToast(e);
-    btn.disabled = false;
-  }
-}
-
-/* ── 配置备份包 ────────────────────────────────────────────────────────────
-
-   .bmbp = 服务端密钥 + 客户端 CA + HTTPS 证书 + 整库转储，等于整个系统的命：
-   它丢了，仓库里的备份文件即使还在，「哪个文件属于哪台机器、哪个任务、哪一天」
-   也全没了，同时所有客户端身份作废。
-
-   在此之前唯一的入口是服务器本机上的服务管理台按钮——远程管理的人完全没有入口，
-   于是这件事的实际执行频率取决于有没有人正好去过机房。
-
-   导出是**手动**的（2026-09-10 定板：不做定时自动导出），因此这一页把
-   「上次是什么时候」显式写出来，超期时用告警色——没有定时任务替人记着这件事。 */
-async function renderConfigBackup() {
-  const card = $('#cfgBackupCard');
-  if (!card) return;
-  try {
-    const s = await api('/api/v1/admin/config-backup/status');
-    const age = s.latestExportedAt
-      ? `${s.ageDays === 0 ? '今天' : `${s.ageDays} 天前`} · ${esc(s.latestFileName)} · ${fmtBytes(s.latestSizeBytes || 0)}`
-      : '从未导出过';
-    card.innerHTML = `<h2>配置备份包</h2>
-      <p class="text-muted">包内是服务端密钥、客户端 CA、HTTPS 证书与整库转储。<strong>不含备份文件本体</strong>——那些要靠备份存放目录本身的异地副本。</p>
-      <div class="notice${s.overdue ? ' warning' : ''}">上次配置备份：<strong>${esc(age)}</strong>${s.overdue ? `　超过 ${esc(s.overdueDays)} 天没有导出过，请现在导出一份。` : ''}</div>
-      <div class="notice">落点在服务端的 <code>${esc(s.directory)}</code>，与它保护的数据在同一台机器上。<strong>导出后请把包下载走并存到另一台机器</strong>——服务器系统盘挂掉时，这个包会和数据一起没。</div>
-      ${s.lastRemoteExport && s.lastRemoteExport.status === 'failed'
-        ? `<div class="notice warning">上一次通过本页面导出失败：${esc(s.lastRemoteExport.errorMessage || '未知原因')}</div>`
-        : ''}
-      <button class="primary" id="cb_export">立即导出</button>
-      <button id="cb_download"${s.packageCount ? '' : ' disabled'}>下载最近一份</button>
-      <span class="tip">下载链接一次性、有有效期：包里有 CA 私钥，是全系统最敏感的文件。</span>`;
-
-    $('#cb_export').addEventListener('click', exportConfigBackup);
-    $('#cb_download').addEventListener('click', downloadConfigBackup);
-  } catch (e) {
-    card.innerHTML = `<h2>配置备份包</h2><div class="empty">加载失败：${esc(e.message)}</div>`;
-  }
-}
-
-async function exportConfigBackup() {
-  const btn = $('#cb_export');
-  btn.disabled = true;
-  // 导出要跑 pg_dump，是秒到分钟级的事，按钮必须自己说明它在干什么，
-  // 否则人会以为没反应而反复点。
-  btn.textContent = '正在导出…';
-  try {
-    await api('/api/v1/admin/config-backup/export', { method: 'POST' });
-    toast('配置备份包已导出，请下载并保存到另一台机器');
-    await renderConfigBackup();
-  } catch (e) {
-    errToast(e);
-    btn.disabled = false;
-    btn.textContent = '立即导出';
-  }
-}
-
-async function downloadConfigBackup() {
-  try {
-    const t = await api('/api/v1/admin/config-backup/download-token', { method: 'POST' });
-    // 令牌本身就是凭据，直接跳转即可；不用 fetch 拿 blob，
-    // 那会把整个包读进浏览器内存，而这个包可以有几百 MB。
-    window.location.href = t.downloadUrl;
-  } catch (e) {
-    errToast(e);
-  }
-}
-
-/* ── 定期复查（整改清单 R18）──────────────────────────────────────────────
-
-   这一层抓的是**入库之后**才会发生的三件事：磁盘静默损坏、误删、勒索软件加密。
-   这三样入库那一次核对无论多严格都看不到——它们全都发生在核对完成之后。
-
-   界面上必须把这句话写出来。不写的话，人看到的只是「又一个后台任务在磨盘」，
-   第一反应是关掉它；而关掉之后，上面那三件事就再也没有任何地方能发现了。
-   所以文案的落点是「建议调稀，而不是关闭」。 */
-async function renderReverify() {
-  const card = $('#reverifyCard');
-  if (!card) return;
-  try {
-    const s = await api('/api/v1/admin/reverify-settings');
-    card.innerHTML = `<h2>备份定期复查</h2>
-      <p class="text-muted">后台按最久没复查的优先，定期重算已入库备份的 SHA-256，与入库时记录的值比对。</p>
-      <div class="notice">它抓的是<strong>入库之后</strong>才会发生的三件事：<strong>磁盘静默损坏、误删、勒索软件加密</strong>。
-        这三样在入库那一次核对里一定看不到——它们全都发生在核对完成之后。
-        复查是纯磁盘读，会和上传抢同一块盘；<strong>盘吃紧时建议调稀，而不是关闭</strong>。</div>
-      <div class="frow"><label><input type="checkbox" id="rv_enabled"${s.enabled ? ' checked' : ''}> 启用定期复查</label>
-        <div class="hint">停用后不再产生任何复查工作项。备份详情页上的「重新校验」按钮不受影响，随时可以手工触发。</div></div>
-      <div class="frow"><label for="rv_interval">复查间隔（小时）</label>
-        <input id="rv_interval" type="number" min="1" max="720" value="${esc(s.intervalHours)}">
-        <div class="hint">1~720。默认 168（7 天）。</div></div>
-      <div class="frow"><label for="rv_batch">每轮复查份数</label>
-        <input id="rv_batch" type="number" min="1" max="200" value="${esc(s.batchSize)}">
-        <div class="hint">1~200。默认 1。份数 × 单份大小 = 每一轮要读多少盘。</div></div>
-      <button class="primary" id="rv_save">保存</button>`;
-    $('#rv_save').addEventListener('click', saveReverify);
-  } catch (e) {
-    card.innerHTML = `<h2>备份定期复查</h2><div class="empty">加载失败：${esc(e.message)}</div>`;
-  }
-}
-
-async function saveReverify() {
-  const btn = $('#rv_save');
-  btn.disabled = true;
-  try {
-    await api('/api/v1/admin/reverify-settings', {
-      method: 'PUT',
-      body: {
-        enabled: $('#rv_enabled').checked,
-        intervalHours: Number($('#rv_interval').value) || 168,
-        batchSize: Number($('#rv_batch').value) || 1
-      }
-    });
-    toast('定期复查设置已保存');
-    await renderReverify();
-  } catch (e) {
-    errToast(e);
-    btn.disabled = false;
-  }
 }

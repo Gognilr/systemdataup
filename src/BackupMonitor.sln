@@ -33,6 +33,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BackupMonitor.Server.Tray",
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BackupMonitor.Agent.Tests", "tests\BackupMonitor.Agent.Tests\BackupMonitor.Agent.Tests.csproj", "{943B6FA8-94E5-47ED-A638-31023A59E24A}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BackupMonitor.Postgres.Tests", "tests\BackupMonitor.Postgres.Tests\BackupMonitor.Postgres.Tests.csproj", "{9B77E98C-945C-4FF7-B2AF-117741B126E2}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -87,6 +89,10 @@ Global
 		{B0000001-0000-0000-0000-000000000010}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{B0000001-0000-0000-0000-000000000010}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{B0000001-0000-0000-0000-000000000010}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9B77E98C-945C-4FF7-B2AF-117741B126E2}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9B77E98C-945C-4FF7-B2AF-117741B126E2}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9B77E98C-945C-4FF7-B2AF-117741B126E2}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9B77E98C-945C-4FF7-B2AF-117741B126E2}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{B0000001-0000-0000-0000-000000000001} = {A0000001-0000-0000-0000-000000000001}
@@ -101,5 +107,6 @@ Global
 		{B0000001-0000-0000-0000-000000000009} = {712FADD5-D8CD-4181-A784-2103DAF9D235}
 		{943B6FA8-94E5-47ED-A638-31023A59E24A} = {712FADD5-D8CD-4181-A784-2103DAF9D233}
 		{B0000001-0000-0000-0000-000000000010} = {712FADD5-D8CD-4181-A784-2103DAF9D234}
+		{9B77E98C-945C-4FF7-B2AF-117741B126E2} = {712FADD5-D8CD-4181-A784-2103DAF9D233}
 	EndGlobalSection
 EndGlobal

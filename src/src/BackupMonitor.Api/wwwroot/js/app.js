@@ -3,16 +3,14 @@ import { store, api, getAccessToken, clearAuth } from './api.js';
 import { App, ACTIONS, LOADERS } from './state.js';
 import {
   $, esc, errToast, skeleton, batchBarHtml, batchSelectedRows, toast,
-  openModal, closeModal, closeDrawer, drawerOpen
+  openModal, closeModal, drawerOpen
 } from './ui.js';
 
 import { vLogin, vChangePassword } from './views/auth.js';
 
-/* ── 主题（P1 延续）：手动选择优先于系统偏好，持久化 ── */
+/* 首次访问使用浅色，保留手动选择。 */
 export function effTheme() {
-  const t = store.get('theme');
-  if (t === 'light' || t === 'dark') return t;
-  return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return store.get('theme') === 'dark' ? 'dark' : 'light';
 }
 export function applyTheme() {
   const t = effTheme();
@@ -20,9 +18,6 @@ export function applyTheme() {
   const b = document.getElementById('themeBtn');
   if (b) b.textContent = t === 'dark' ? '☀ 浅色' : '☾ 深色';
 }
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-  if (!store.get('theme')) applyTheme();
-});
 
 /* ── 信息架构（UI-REDESIGN §5）：按运维工作分组，而不是按 REST 端点排列 ── */
 /* 侧栏图标（实施方案 U2）。
@@ -116,23 +111,20 @@ export const loading = () => skeleton(5);
    省下的是「几个管理员各挂一个页面，服务端为没人看的界面持续跑聚合查询」。 */
 export function schedulePoll(routeKey, fn, delayMs) {
   clearTimeout(App.timer);
-  App.pendingPoll = null;
-  if (document.visibilityState === 'hidden') {
-    App.pendingPoll = { routeKey, fn };
-    return;
-  }
-  App.timer = setTimeout(() => {
-    if (location.hash.replace(/^#\/?/, '').split('/')[0] === routeKey) fn();
-  }, delayMs);
+  // 排定后也可能切到后台。保留这一笔，定时到点和回到前台只能消费一次。
+  App.pendingPoll = { routeKey, fn };
+  if (document.visibilityState === 'visible') App.timer = setTimeout(runPendingPoll, delayMs);
 }
 
-document.addEventListener('visibilitychange', () => {
+function runPendingPoll() {
+  clearTimeout(App.timer);
   if (document.visibilityState !== 'visible') return;
   const pending = App.pendingPoll;
   App.pendingPoll = null;
   if (!pending) return;
   if (location.hash.replace(/^#\/?/, '').split('/')[0] === pending.routeKey) pending.fn();
-});
+}
+document.addEventListener('visibilitychange', runPendingPoll);
 
 /* ── 动作分发 / 分页 / 排序 / 批量 ── */
 App.act = async function (view, action, id) {
@@ -172,6 +164,7 @@ App.batch = async function (key, actIdx) {
 
   // 选中的行里有做不了这个动作的（已注销的机器不能刷新指标、不能再注销一次），
   // 就只对做得了的那些执行，并把跳过了几个说出来——闷声跳过等于让人以为都做了。
+  if (act.runSelection) return act.runSelection(st.selected.slice());
   const rows = batchSelectedRows(key);
   let ids = st.selected.slice();
   let skipped = 0;
@@ -292,7 +285,10 @@ function runActOnce(el) {
   const key = `${el.dataset.view}:${el.dataset.action}:${el.dataset.id || ''}`;
   if (IN_FLIGHT_ACTS.has(key)) return;
   IN_FLIGHT_ACTS.add(key);
-  el.disabled = true;
+  // 传输和客户端确认框需记住触发按钮。原生 disabled 会在打开弹框前清掉焦点。
+  const keepFocus = el.closest('[data-preserve-action-focus]');
+  if (keepFocus) el.setAttribute('aria-disabled', 'true');
+  else el.disabled = true;
   el.setAttribute('aria-busy', 'true');
   const afterLoader = el.dataset.afterLoader;
   Promise.resolve(App.act(el.dataset.view, el.dataset.action, el.dataset.id))
@@ -300,9 +296,18 @@ function runActOnce(el) {
     .finally(() => {
       IN_FLIGHT_ACTS.delete(key);
       // 动作跑完时列表往往已经重渲染过，原来那个 DOM 节点不在文档里了——
-      // 对已经脱离文档的节点解锁是无害的空操作，新渲染出来的按钮本来就是可用的。
-      el.disabled = false;
+      // 同步解锁同一对象的列表和抽屉副本。
+      if (keepFocus) el.removeAttribute('aria-disabled');
+      else el.disabled = false;
       el.removeAttribute('aria-busy');
+      if (keepFocus) {
+        document.querySelectorAll('[data-preserve-action-focus] [data-ui-action="act"][aria-busy]').forEach(button => {
+          if (key === `${button.dataset.view}:${button.dataset.action}:${button.dataset.id || ''}`) {
+            button.removeAttribute('aria-disabled');
+            button.removeAttribute('aria-busy');
+          }
+        });
+      }
       if (afterLoader) LOADERS[afterLoader]?.();
     });
 }
@@ -316,7 +321,8 @@ export function syncInFlightButtons(root = document) {
   root.querySelectorAll('[data-ui-action="act"]').forEach(el => {
     const key = `${el.dataset.view}:${el.dataset.action}:${el.dataset.id || ''}`;
     if (!IN_FLIGHT_ACTS.has(key)) return;
-    el.disabled = true;
+    if (el.closest('[data-preserve-action-focus]')) el.setAttribute('aria-disabled', 'true');
+    else el.disabled = true;
     el.setAttribute('aria-busy', 'true');
   });
 }
@@ -380,6 +386,7 @@ let commandItems = [];
 let commandIndex = 0;
 let commandSearchSerial = 0;
 let commandSearchTimer = null;
+let commandTrigger = null;
 
 function ensureCommandPalette() {
   if (commandEl) return commandEl;
@@ -402,51 +409,99 @@ function ensureCommandPalette() {
   commandEl.querySelector('#commandInput').addEventListener('input', e => {
     const value = e.target.value.trim();
     clearTimeout(commandSearchTimer);
+    // 从输入这一刻起旧结果就不能再用，不能等到防抖结束才废弃。
+    commandSearchSerial++;
+    renderCommandItems([], '搜索中…');
     commandSearchTimer = setTimeout(() => renderCommands(value), 200);
+  });
+  commandEl.addEventListener('focusin', e => {
+    const index = e.target.dataset.commandIndex;
+    if (index !== undefined && Number(index) !== commandIndex) selectCommand(Number(index));
+  });
+  commandEl.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.isComposing) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeCommandPalette(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      selectCommand(commandIndex + (e.key === 'ArrowDown' ? 1 : -1), e.target.id !== 'commandInput');
+    } else if (e.key === 'Enter' && e.target.id === 'commandInput') {
+      e.preventDefault();
+      executeCommand(commandIndex);
+    } else if (e.key === 'Tab') {
+      const nodes = commandEl.querySelectorAll('input,button');
+      const first = nodes[0], last = nodes[nodes.length - 1];
+      if (e.target === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    }
   });
   return commandEl;
 }
-function closeCommandPalette() {
-  if (!commandEl) return;
+function closeCommandPalette(restore = true) {
+  if (!commandEl || commandEl.hidden) return;
+  clearTimeout(commandSearchTimer);
   commandEl.hidden = true;
   commandSearchSerial++;
+  commandItems = [];
+  commandEl.querySelector('#commandResults').replaceChildren();
+  commandEl.querySelector('#commandInput').value = '';
+  if (restore && commandTrigger?.isConnected) commandTrigger.focus({ preventScroll: true });
+  commandTrigger = null;
 }
 async function searchCommandRecords(q) {
-  const read = path => api(path).then(x => x || { items: [] }).catch(() => ({ items: [] }));
+  const issues = [];
+  const read = async (permission, label, path) => {
+    if (!App.user?.permissions?.includes(permission)) {
+      issues.push(label + '无权限');
+      return [];
+    }
+    try {
+      const result = await api(path, { signal: AbortSignal.timeout(10000) });
+      if (!Array.isArray(result?.items) || result.items.some(row => !row?.id)) throw Error();
+      return result.items;
+    } catch (e) {
+      issues.push(label + (e.status === 403 ? '无权限' : '暂不可用'));
+      return [];
+    }
+  };
   const [clients, tasks, backups] = await Promise.all([
     // P1-5：任务与备份集此前误用 applicationName——它只匹配「应用名」字段，
     // 于是按任务名搜不到任务、按备份集编号搜不到备份集。keyword 才是全字段检索参数：
     // BackupTaskService 的 keyword 同时匹配 Name 与 ApplicationName，
     // BackupSetService 的 keyword 匹配 BackupSetCode。
     // pageSize 由 200 降到 20——服务端已按 keyword 过滤，不需要再拉大量数据到前端二次筛。
-    read(`/api/v1/admin/clients?page=1&pageSize=20&keyword=${encodeURIComponent(q)}`),
-    read(`/api/v1/admin/backup-tasks?page=1&pageSize=20&keyword=${encodeURIComponent(q)}`),
-    read(`/api/v1/admin/backups?page=1&pageSize=20&keyword=${encodeURIComponent(q)}`)
+    read('clients.read', '客户端', `/api/v1/admin/clients?page=1&pageSize=20&keyword=${encodeURIComponent(q)}`),
+    read('tasks.read', '备份任务', `/api/v1/admin/backup-tasks?page=1&pageSize=20&keyword=${encodeURIComponent(q)}`),
+    read('backups.read', '备份集', `/api/v1/admin/backups?page=1&pageSize=20&keyword=${encodeURIComponent(q)}`)
   ]);
   const items = [];
-  for (const c of clients.items || []) {
+  for (const c of clients) {
     items.push({ kind: '搜索', title: c.hostname, hint: `客户端 · ${c.displayName || c.id}`, run: () => { location.hash = '#/clients/' + c.id; } });
   }
-  for (const t of tasks.items || []) {
+  for (const t of tasks) {
     items.push({ kind: '搜索', title: t.name, hint: `备份任务 · ${t.clientHostname || ''}`, run: () => { location.hash = '#/tasks/' + t.id; } });
   }
-  for (const b of backups.items || []) {
+  for (const b of backups) {
     items.push({ kind: '搜索', title: b.backupSetCode, hint: `备份集 · ${b.taskName || b.clientHostname || ''}`, run: () => { location.hash = '#/backups/' + b.id; } });
   }
-  return items.slice(0, 12);
+  return { items: items.slice(0, 12), notice: issues.join('，') };
 }
-function renderCommandItems(items) {
+function renderCommandItems(items, notice = '') {
   commandItems = items;
   commandIndex = 0;
   const wrap = commandEl.querySelector('#commandResults');
-  if (!items.length) { wrap.innerHTML = '<div class="command-empty">没有匹配结果</div>'; return; }
+  wrap.scrollTop = 0;
+  if (!items.length && !notice) notice = '没有匹配结果';
   const groups = [];
   for (const item of items) {
     let group = groups.find(x => x.name === item.kind);
     if (!group) { group = { name: item.kind, items: [] }; groups.push(group); }
     group.items.push(item);
   }
-  wrap.innerHTML = groups.map(group => `<div class="command-group"><div class="command-group-label">${esc(group.name)}</div>${group.items.map((item, idx) => {
+  const status = notice ? `<div class="command-empty" role="status">${esc(notice)}</div>` : '';
+  wrap.innerHTML = status + groups.map(group => `<div class="command-group"><div class="command-group-label">${esc(group.name)}</div>${group.items.map(item => {
     const globalIndex = items.indexOf(item);
     return `<button class="command-item${globalIndex === 0 ? ' is-active' : ''}" data-command-index="${globalIndex}" role="option" aria-selected="${globalIndex === 0}"><span>${esc(item.title)}</span><small>${esc(item.hint || '')}</small></button>`;
   }).join('')}</div>`).join('');
@@ -466,23 +521,25 @@ async function renderCommands(query = '') {
   ];
   if (!q) items.push(...actions.map(x => ({ ...x, kind: '动作' })));
   if (q.length >= 2) {
-    const old = commandEl.querySelector('#commandResults');
-    old.innerHTML = '<div class="command-empty">搜索中…</div>';
     const found = await searchCommandRecords(query);
     if (serial !== commandSearchSerial || commandEl.hidden) return;
-    items.push(...found);
+    return renderCommandItems([...items, ...found.items].slice(0, 24), found.notice);
   }
   renderCommandItems(items.slice(0, 24));
 }
 App.openCommands = function () { openCommandPalette(); };
 
 function openCommandPalette(initial = '') {
+  if (!getAccessToken() || !$('#view') || $('#overlay')) return;
   ensureCommandPalette();
+  if (!commandEl.hidden) return;
+  commandTrigger = document.activeElement;
   commandEl.hidden = false;
   const input = commandEl.querySelector('#commandInput');
   input.value = initial;
   renderCommands(initial);
-  requestAnimationFrame(() => { input.focus(); input.select(); });
+  input.focus();
+  input.select();
 }
 function executeCommand(index) {
   const item = commandItems[index];
@@ -490,14 +547,17 @@ function executeCommand(index) {
   closeCommandPalette();
   Promise.resolve(item.run()).catch(errToast);
 }
-function moveCommandSelection(delta) {
+function selectCommand(index, moveFocus = false) {
   if (!commandItems.length) return;
-  commandIndex = (commandIndex + delta + commandItems.length) % commandItems.length;
+  commandIndex = (index + commandItems.length) % commandItems.length;
   commandEl.querySelectorAll('[data-command-index]').forEach((el, i) => {
     const active = i === commandIndex;
     el.classList.toggle('is-active', active);
     el.setAttribute('aria-selected', String(active));
-    if (active) el.scrollIntoView({ block: 'nearest' });
+    if (active) {
+      if (moveFocus) el.focus();
+      el.scrollIntoView({ block: 'nearest' });
+    }
   });
 }
 
@@ -538,19 +598,16 @@ let keyPrefix = '';
 let keyPrefixTimer = null;
 document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCommandPalette(); return; }
-  if (commandEl && !commandEl.hidden) {
-    if (e.key === 'Escape') { e.preventDefault(); closeCommandPalette(); }
-    else if (e.key === 'ArrowDown') { e.preventDefault(); moveCommandSelection(1); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); moveCommandSelection(-1); }
-    else if (e.key === 'Enter') { e.preventDefault(); executeCommand(commandIndex); }
+  if (commandEl && !commandEl.hidden) return;
+  // 抽屉由自身的 Esc 和 Tab 处理器管理，不能把按键转给背后的列表。
+  if (drawerOpen() || $('#overlay')) {
+    if (e.key === 'Escape' && $('#overlay')) { e.stopImmediatePropagation(); closeModal(); }
     return;
   }
   const tag = e.target?.tagName?.toLowerCase();
   const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable;
   if (typing) return;
   if (e.key === 'Escape') {
-    if (drawerOpen()) { closeDrawer(); return; }
-    if (document.getElementById('overlay')) { closeModal(); return; }
     const selected = Object.entries(App.state).filter(([, st]) => st?.selected?.length);
     if (selected.length) selected.forEach(([key, st]) => { st.selected = []; LOADERS[key]?.(); });
     return;
@@ -631,6 +688,7 @@ async function route() {
 }
 
 async function routeInner() {
+  closeCommandPalette(false);
   clearTimeout(App.timer);
   // 切页时把「等回到前台再刷」的那一笔也丢掉，否则旧页的轮询会在切回来时复活。
   App.pendingPoll = null;

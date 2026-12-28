@@ -6,7 +6,7 @@
    在别的任何一个页面上都表现为「这个任务备份成功了」。
 
    所以抽成共享模块，接到三个地方：立即备份弹窗、任务详情、执行详情。 */
-import { esc } from '../ui.js';
+import { esc, L } from '../ui.js';
 
 /* 预检指令的结构化结果里带着这次扫出来的**每一个**业务单元的候选。
    老格式（只有一个顶层 candidateBackupSetId）仍然认——升级期间 Agent 与服务端
@@ -16,13 +16,13 @@ export function passedCandidatesOf(resultPayload) {
   let parsed;
   try { parsed = JSON.parse(resultPayload); } catch (e) { return []; }
 
-  if (Array.isArray(parsed.candidates)) {
+  if (Array.isArray(parsed?.candidates)) {
     return parsed.candidates
       .filter(c => c && c.status === 'passed' && typeof c.candidateBackupSetId === 'string')
-      .map(c => ({ candidateBackupSetId: c.candidateBackupSetId, uploadState: c.uploadState || null }));
+      .map(c => ({ businessUnit: c.businessUnit, candidateBackupSetId: c.candidateBackupSetId, uploadState: c.uploadState || null }));
   }
 
-  return typeof parsed.candidateBackupSetId === 'string'
+  return typeof parsed?.candidateBackupSetId === 'string'
     ? [{ candidateBackupSetId: parsed.candidateBackupSetId, uploadState: null }]
     : [];
 }
@@ -43,7 +43,7 @@ export function scannedUnitsOf(cmd) {
   if (!cmd || !cmd.resultPayload) return done;
   let parsed;
   try { parsed = JSON.parse(cmd.resultPayload); } catch (e) { return done; }
-  if (!Array.isArray(parsed.candidates)) return done;
+  if (!Array.isArray(parsed?.candidates)) return done;
   for (const c of parsed.candidates)
     if (c && typeof c.businessUnit === 'string' && c.businessUnit) done.set(c.businessUnit, c);
   return done;
@@ -53,14 +53,15 @@ export function scannedUnitsOf(cmd) {
    他要判断的是「这个账套到底备着了没有」，而不是它内部走到了哪个枚举值。 */
 export function unitStateText(entry) {
   if (!entry) return null;
-  if (entry.status !== 'passed') return entry.status === 'no_new_backup' ? '无新备份' : '未通过';
-  switch (entry.uploadState) {
-    case 'queued': return '排队上传';
-    case 'dispatched': return '已下发上传';
-    case 'already_running': return '上传进行中';
-    case 'already_done': return '已上传';
-    default: return '待上传';
-  }
+  if (entry.status === 'no_new_backup') return '跳过 · 无新备份';
+  if (entry.status === 'still_changing') return '跳过 · 文件仍在变化';
+  if (entry.status !== 'passed') return entry.status ? '预检失败 · ' + (L.precheck[entry.status] || entry.status) : '结果未知';
+  const stage = {
+    queued: '排队等待上传', dispatched: '上传指令已下发', accepted: '上传指令已下发',
+    already_running: '上传指令执行中', already_done: '上传指令已完成',
+    not_dispatched: '未下发上传', failed: '下发失败', cancelled: '已取消上传', pending: '尚未下发'
+  };
+  return '预检通过 · ' + (stage[entry.uploadState] || '上传状态未知');
 }
 
 /* Agent 在扫描途中报上来的进度，服务端原样放在 resultPayload 里。
@@ -85,30 +86,30 @@ export function progressOf(cmd) {
 export function unitQueueHtml(cmd, opts = {}) {
   const live = opts.live !== false;
   const roster = unitRosterOf(cmd);
-  if (roster.length < 2) return '';   // 只有一个单元时这份名单没有信息量
-
-  const scanned = scannedUnitsOf(cmd);
-  const current = live ? ((progressOf(cmd) || {}).unit || '') : '';
-
-  let waiting = 0;
-  const rows = roster.map(name => {
-    const state = unitStateText(scanned.get(name));
-    if (!state && name !== current) waiting++;
-    const fallback = live
-      ? (name === current ? '扫描中' : '等待')
-      : '没有结果';
-    const text = state || fallback;
-    return `<div class="row"><div class="k">${esc(name)}</div><div class="v">${esc(text)}</div></div>`;
+  let parsed;
+  try { parsed = JSON.parse(cmd?.resultPayload || '{}'); } catch { return '<p class="hint">业务单元结果无法解析</p>'; }
+  const candidates = Array.isArray(parsed?.candidates) ? parsed.candidates.filter(Boolean) : [];
+  const rows = roster.map(name => ({ name }));
+  for (const entry of candidates) {
+    const name = entry.businessUnit;
+    const row = name && rows.find(r => !r.entry && r.name === name);
+    if (row) row.entry = entry;
+    else rows.push({ name: name || '未标名单元', entry });
+  }
+  if (!rows.length) return '';
+  const active = live && progressOf(cmd)?.unit;
+  const passed = candidates.filter(c => c.status === 'passed').length;
+  const skipped = candidates.filter(c => ['no_new_backup','still_changing'].includes(c.status)).length;
+  const failed = candidates.filter(c => c.status && !['passed','no_new_backup','still_changing'].includes(c.status)).length;
+  const missing = rows.length - passed - skipped - failed;
+  const list = rows.map(({name, entry}) => {
+    const update = opts.uploads?.get(entry?.candidateBackupSetId);
+    const text = unitStateText(update ? { ...entry, uploadState: update.state } : entry)
+      || (live ? (name === active ? '扫描中' : '等待执行') : '没有结果 · 可能尚未执行');
+    const tone = text.includes('失败') ? 'err' : text.includes('通过') ? 'busy' : 'mut';
+    return `<div class="row"><div class="k">${esc(name)}</div><div class="v">
+      <span class="status status--${tone}">${esc(text)}</span>${esc(update?.message || '')}</div></div>`;
   }).join('');
-
-  const running = current ? 1 : 0;
-  const tail = live
-    ? `${running} 个扫描中 · ${waiting} 个等待`
-    // 历史快照里「没有结果」是要被看见的：18 个账套扫出来 14 个，
-    // 在别的任何一个页面上都表现为「这个任务备份成功了」。
-    : `${waiting} 个没有结果`;
-
-  return `<div class="hint" style="margin-top:10px">共 ${roster.length} 个业务单元 ·
-      ${scanned.size} 个已扫完 · ${tail}</div>
-    <div class="kv" style="margin-top:6px">${rows}</div>`;
+  return `<p class="hint">${roster.length ? '业务单元' : '已回报单元'} ${rows.length} · 预检通过 ${passed} · 跳过 ${skipped} · 失败 ${failed} · ${live ? '待回报' : '没有结果'} ${missing}</p>
+    <div class="kv">${list}</div>`;
 }

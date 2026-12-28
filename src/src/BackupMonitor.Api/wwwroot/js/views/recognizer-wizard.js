@@ -39,7 +39,7 @@ const DEEP_SCAN_DEPTH = 6;
      { sourcePath, recognizerType, recognizerConfig, applicationName }  —— 用户确认了方案
      'manual'                                                          —— 用户要自己描述结构
      null                                                              —— 关掉了 */
-export function runDirectoryWizard(clientId) {
+export function runDirectoryWizard(clientId, label = '') {
   return new Promise(resolve => {
     const st = {
       clientId,
@@ -57,7 +57,7 @@ export function runDirectoryWizard(clientId) {
     let settled = false;
     const finish = value => { if (!settled) { settled = true; resolve(value); } };
 
-    const ov = openModal('新建备份任务 · 备份目录在哪', skeleton(5), { wide: true, persistent: true });
+    const ov = openModal(`选择备份目录 · ${label}`, skeleton(5), { wide: true, persistent: true });
     ov.addEventListener('bm:dismiss', () => finish(null));
 
     const alive = () => document.body.contains(ov);
@@ -65,6 +65,7 @@ export function runDirectoryWizard(clientId) {
     const footer = html => {
       if (!alive()) return;
       ov.querySelector('.mfoot').innerHTML = `<button data-close>关闭</button>${html || ''}`;
+      if (!ov.contains(document.activeElement)) ov.querySelector('[data-close]').focus({ preventScroll: true });
     };
 
     // 事件一律走委托：每次状态变化都重绘整块内容，逐个挂监听器会随重绘一起失效。
@@ -93,6 +94,8 @@ export function runDirectoryWizard(clientId) {
         finish('manual');
         closeModal();
       } else if (act === 'back-browse') {
+        ++previewSeq;
+        st.proposal = null;
         renderBrowser();
       } else if (act === 'accept') {
         finish(buildResult(st));
@@ -135,6 +138,8 @@ export function runDirectoryWizard(clientId) {
     /* ── 第一步：浏览 ── */
 
     async function load(path, andInfer = false, depthOverride = 0) {
+      ++previewSeq;
+      st.proposal = null;
       body(`<div class="hint">正在读取 ${path ? esc(path) : '磁盘列表'}…</div>${skeleton(4)}`);
       footer('');
       try {
@@ -162,6 +167,7 @@ export function runDirectoryWizard(clientId) {
           return;
         }
         renderBrowser();
+        return true;
       } catch (e) {
         if (!alive()) return;
         body(`<div class="empty">${esc(e.message)}</div>`);
@@ -281,6 +287,7 @@ export function runDirectoryWizard(clientId) {
           body: { commandId: st.commandId, path: st.selected }
         });
 
+        if (!alive()) return;
         /* 只差一层就能看懂时，再抓深一点重来一次。
 
            默认抓 4 层是有理由的：层数一深，条目数是乘出来的，很容易顶到 3000 条上限，
@@ -290,7 +297,7 @@ export function runDirectoryWizard(clientId) {
         const depth = st.snapshot?.maxDepth || 0;
         if (!deepened && st.proposal.needsDeeperScan && depth < DEEP_SCAN_DEPTH) {
           body(`<div class="hint">目录比预想的深，正在往下再看两层…</div>${skeleton(4)}`);
-          await load(st.selected, false, DEEP_SCAN_DEPTH);
+          if (!await load(st.selected, false, DEEP_SCAN_DEPTH)) return;
           if (!alive()) return;
           await infer(true);
           return;
@@ -328,20 +335,20 @@ export function runDirectoryWizard(clientId) {
 
       body(`
         <div class="wiz-verdict">
-          <div class="wiz-title">我看懂了这个目录</div>
+          <div class="wiz-title">核对识别范围 · ${esc(proposedSourcePath(st))}</div>
           <p class="wiz-summary">${esc(p.summary)}</p>
           <ul class="evidence">${(p.evidence || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
         </div>
         ${periodHtml(p)}
         ${sizeBaselineHtml(p, st)}
         ${requiredPickerHtml(p)}
-        <h3>按这条规则，现在扫一遍的结果会是</h3>
+        <h3>业务单元预演 · 仅依据目录快照，尚未保存或上传</h3>
         <div data-preview>${previewHtml(p.preview)}</div>`);
       initBytesFields(ov);
 
       footer(`<button data-act="back-browse">换个目录</button>
         <button data-act="manual">不太对，我自己调</button>
-        <button class="primary" data-act="accept">对，按这个建任务</button>`);
+        <button class="primary" data-act="accept">使用规则，继续填写</button>`);
     }
 
     /* 勾选变化后重新预演。跑在服务端已有的快照上，往返只有几十毫秒，
@@ -351,6 +358,9 @@ export function runDirectoryWizard(clientId) {
       const slot = ov.querySelector('[data-preview]');
       if (!slot || !st.proposal) return;
       const seq = ++previewSeq;
+      const accept = ov.querySelector('[data-act="accept"]');
+      accept.disabled = true;
+      slot.textContent = '正在重新预演…';
       slot.classList.add('is-stale');
       try {
         const preview = await api('/api/v1/admin/recognizer/preview', {
@@ -365,10 +375,13 @@ export function runDirectoryWizard(clientId) {
           }
         });
         if (seq !== previewSeq || !alive()) return;
+        if (!slot.isConnected) return;
         st.proposal.preview = preview;
         slot.innerHTML = previewHtml(preview);
+        accept.disabled = false;
       } catch (e) {
-        if (seq !== previewSeq) return;
+        if (seq !== previewSeq || !slot.isConnected) return;
+        slot.textContent = '预演失败，请重新勾选或换个目录。';
         errToast(e);
       } finally {
         if (seq === previewSeq && slot.isConnected) slot.classList.remove('is-stale');
@@ -506,7 +519,9 @@ function candidateHtml(c) {
 function previewHtml(preview) {
   if (!preview) return '<div class="hint">没有预演结果</div>';
   if (!preview.units || !preview.units.length)
-    return '<div class="empty">按这条规则，这个目录下识别不出任何备份。</div>';
+    return preview.snapshotTruncated || preview.deniedPaths?.length
+      ? '<div class="empty">目录读取不完整，已读范围内未识别出备份。请检查权限或换个目录。</div>'
+      : '<div class="empty">按这条规则，这个目录下识别不出任何备份。</div>';
 
   const caveats = [];
   if (preview.snapshotTruncated) caveats.push('目录内容没有取全，下面的结果只覆盖看得见的部分。');

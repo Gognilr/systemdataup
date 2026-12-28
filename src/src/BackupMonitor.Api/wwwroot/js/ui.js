@@ -721,6 +721,7 @@ export function openModal(title, bodyHtml, opts = {}) {
     </div>
   </div>`;
   document.body.appendChild(ov);
+  $('#view')?.onModalOpen?.(ov);
   ov.addEventListener('click', ev => {
     // opts.persistent：多步流程（向导、要等客户端应答的选择器）里，点空白处误关一次，
     // 前面几步连同等了十几秒的结果一起没了，而人并没有表达过"我要放弃"。
@@ -859,7 +860,7 @@ let drawerEl = null, drawerRestore = null, drawerOnClose = null;
 function escCloseDrawer(e) { if (e.key === 'Escape') closeDrawer(); }
 function trapTab(e) {
   if (e.key !== 'Tab' || !drawerEl) return;
-  const f = [...drawerEl.dr.querySelectorAll('button,a[href],input,select,textarea,[tabindex]:not([tabindex="-1"])')].filter(x => !x.disabled && x.offsetParent !== null);
+  const f = [...drawerEl.dr.querySelectorAll('button,a[href],input,select,textarea,summary,[tabindex]:not([tabindex="-1"])')].filter(x => !x.disabled && x.offsetParent !== null);
   if (!f.length) return;
   const first = f[0], last = f[f.length - 1];
   if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
@@ -875,7 +876,11 @@ export function openDrawer({ title, bodyHtml, wide = false, onClose = null }) {
   dr.setAttribute('role', 'dialog'); dr.setAttribute('aria-modal', 'true');
   dr.innerHTML = `<div class="dhead"><h3>${esc(title)}</h3><button class="small" data-dclose aria-label="关闭抽屉">✕</button></div><div class="dbody">${bodyHtml}</div>`;
   document.body.appendChild(ov); document.body.appendChild(dr);
-  requestAnimationFrame(() => { ov.classList.add('open'); dr.classList.add('open'); });
+  requestAnimationFrame(() => {
+    if (drawerEl?.dr !== dr) return;
+    ov.classList.add('open');
+    dr.classList.add('open');
+  });
   ov.addEventListener('click', () => closeDrawer());
   dr.querySelector('[data-dclose]').addEventListener('click', () => closeDrawer());
   dr.addEventListener('keydown', trapTab);
@@ -888,6 +893,9 @@ export function closeDrawer(skipOnClose = false) {
   const { ov, dr } = drawerEl; drawerEl = null;
   document.removeEventListener('keydown', escCloseDrawer);
   const cb = drawerOnClose; drawerOnClose = null;
+  // 退场动画期间不能再接收点击、Tab 或保留焦点，尤其是浏览器后退时。
+  ov.inert = dr.inert = true;
+  if (dr.contains(document.activeElement)) document.activeElement.blur();
   ov.classList.remove('open'); dr.classList.remove('open');
   setTimeout(() => { ov.remove(); dr.remove(); }, 200);
   if (drawerRestore && drawerRestore.focus) drawerRestore.focus();
@@ -1054,7 +1062,7 @@ export function searchPickerHtml(id, { multi = false, placeholder = '输入名�
 /* 返回 { selected() } —— 单选返回 raw 或 null，多选返回 raw 数组。
    调用方拿到的是搜索结果里的原始对象，不是 id：后续步骤（比如按 agentVersion
    决定能不能浏览目录）需要整条记录，只回 id 会逼调用方再查一次。 */
-export function initSearchPicker(root, id, { search, multi = false, onChange = null } = {}) {
+export function initSearchPicker(root, id, { search, multi = false, onChange = null, clearOnInput = false } = {}) {
   const box = root.querySelector(`[data-picker="${id}"]`);
   const input = box.querySelector('.picker-input');
   const list = box.querySelector('.picker-list');
@@ -1126,7 +1134,16 @@ export function initSearchPicker(root, id, { search, multi = false, onChange = n
   };
 
   let timer = null;
-  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
+  input.addEventListener('input', () => {
+    if (clearOnInput && !multi) {
+      seq++;
+      single = null;
+      list.replaceChildren();
+      notify();
+    }
+    clearTimeout(timer);
+    timer = setTimeout(run, 250);
+  });
   list.addEventListener('click', ev => {
     const row = ev.target.closest('.picker-item');
     if (row) choose(row);

@@ -31,6 +31,7 @@ export async function api(path, opts = {}) {
     }
     const res = await fetch(path, {
       method: opts.method || 'GET',
+      signal: opts.signal,
       headers,
       body,
       credentials: 'same-origin'

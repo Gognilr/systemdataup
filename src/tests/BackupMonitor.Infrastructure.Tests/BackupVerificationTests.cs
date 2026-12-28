@@ -65,6 +65,34 @@ public class BackupVerificationTests : IAsyncLifetime
 
     public async Task DisposeAsync() => await _services.DisposeAsync();
 
+    [Fact]
+    public async Task 容量按当前仓库目录测量_可用备份的逻辑总量独立统计()
+    {
+        await using var scope = _services.CreateAsyncScope();
+        var reports = ActivatorUtilities.CreateInstance<ReportService>(scope.ServiceProvider);
+        var before = (await reports.GetTaskSummaryAsync()).Capacity;
+        await SeedSetAsync(BackupSetStatus.Available);
+        await SeedSetAsync(BackupSetStatus.RecycleBin);
+        var current = (await reports.GetTaskSummaryAsync()).Capacity;
+        Assert.True(current.DiskTotalBytes > 0);
+        Assert.NotNull(current.MeasuredAt);
+        Assert.InRange(current.DiskFreeBytes, 0, current.DiskTotalBytes);
+        Assert.Equal(before.RepositoryBytes + 12, current.RepositoryBytes);
+    }
+
+    [Fact]
+    public async Task 仓库目录不存在时不展示父卷空间且只读报表不重建目录()
+    {
+        Directory.Delete(_repositoryRoot);
+        await using var scope = _services.CreateAsyncScope();
+        var reports = ActivatorUtilities.CreateInstance<ReportService>(scope.ServiceProvider);
+        var capacity = (await reports.GetTaskSummaryAsync()).Capacity;
+        Assert.False(Directory.Exists(_repositoryRoot));
+        Assert.Equal(0, capacity.DiskTotalBytes);
+        Assert.Null(capacity.MeasuredAt);
+        Assert.Null(capacity.EstimatedFullAt);
+    }
+
     // ---------- D7 ----------
 
     /// <summary>

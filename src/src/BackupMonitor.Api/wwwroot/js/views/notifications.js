@@ -2,21 +2,44 @@
 import { api } from '../api.js';
 import { App, LOADERS } from '../state.js';
 import {
-  $, esc, L, optsOf, status, shortId, fmtDT, tableHtml, pagerHtml,
-  emptyState, toast, errToast
+  $, esc, L, optsOf, shortId, absTime, tableHtml, pagerHtml,
+  toast, errToast
 } from '../ui.js';
-import { shell, loading } from '../app.js';
+import { can, mountDuty, pollDuty, position, repaint, failure } from '../duty.js';
+import { loading } from '../app.js';
+
+// 仅在两个通知标签之间保留未保存的表单，不写入全局状态或浏览器存储。
+let draft;
+window.addEventListener('hashchange', () => {
+  if (!location.hash.startsWith('#/notifications')) draft = null;
+});
 
 export async function vNotifications(tab = 'settings') {
   App.state.notifications = App.state.notifications || { tab: 'settings', page: 1, pageSize: 15, status: '', channel: '', totalCount: 0 };
   const st = App.state.notifications;
   st.tab = tab === 'deliveries' ? 'deliveries' : 'settings';
-  $('#app').innerHTML = shell('notifications', '通知', `<div class="tabbar" id="notificationTabs" role="tablist">
+  const view = mountDuty('notifications', '通知', `<div class="tabbar" id="notificationTabs" role="tablist">
     <a role="tab" aria-selected="${st.tab === 'settings'}" class="tab ${st.tab === 'settings' ? 'active' : ''}" href="#/notifications/settings">通知设置</a>
     <a role="tab" aria-selected="${st.tab === 'deliveries'}" class="tab ${st.tab === 'deliveries' ? 'active' : ''}" href="#/notifications/deliveries">通知投递</a>
   </div><div id="notificationBody">${loading()}</div>`);
-  if (st.tab === 'settings') await renderSettings();
-  else await renderDeliveries();
+  if (!view) return;
+  const settings = st.tab === 'settings';
+  if (!can(settings ? 'system.manage' : 'alerts.read')) {
+    $('#notificationBody').innerHTML = '<div class="duty-empty">无权限查看此页</div>';
+    return;
+  }
+  if (!settings) return renderDeliveries(view);
+  if (draft?.user === App.user && draft?.body) {
+    $('#notificationBody').replaceWith(draft.body);
+    view.scrollTop = draft.scroll;
+  } else {
+    await renderSettings();
+  }
+  const body = view.querySelector('#notificationBody');
+  body.oninput = () => { draft = { user: App.user, body, scroll: view.scrollTop }; };
+  view.addEventListener('scroll', () => {
+    if (draft?.body === body) draft.scroll = view.scrollTop;
+  });
 }
 
 /* 整改批次 C · C1：凭据类字段（SMTP 密码 / webhook 地址）后端已改为掩码回显（"__UNCHANGED__"
@@ -45,8 +68,8 @@ function filterBlock(id, filter, categories) {
   const levelOpts = LEVEL_OPTS
     .map(([v, t]) => `<option value="${v}" ${min === v ? 'selected' : ''}>${t}</option>`).join('');
   const boxes = categories.map(c => `<label class="cat-pick"><input type="checkbox" data-cat="${id}" value="${esc(c.key)}"${excluded.has(c.key) ? ' checked' : ''}> ${esc(c.label)}</label>`).join('');
-  return `<div class="frow"><label>发送哪些告警</label><select id="${id}_min">${levelOpts}</select>
-      <div class="hint">筛的是<strong>发不发这一封</strong>，不是报不报：被挡下的告警照样出现在告警页和客户端托盘上，也照样计数。</div></div>
+  return `<div class="frow"><label for="${id}_min">发送哪些告警</label><select id="${id}_min">${levelOpts}</select>
+    </div>
     <details class="cat-filter"><summary>另外排除这些类别（已排除 <span id="${id}_cnt">${excluded.size}</span> 类）</summary>
       <div class="cat-grid">${boxes}</div></details>`;
 }
@@ -56,33 +79,88 @@ function readFilter(id) {
   return { minLevel: $(`#${id}_min`).value, excludedCategories };
 }
 
+function redact(value) {
+  return esc(String(value || '').replace(/https?:\/\/\S+/gi, '[地址已隐藏]')
+    .replace(/((?:token|key|secret|password|密码)\s*[:=]\s*)\S+/gi, '$1[已隐藏]'));
+}
+
+function channel(id, name, config, fields) {
+  return `<section class="card">
+    <header class="duty-title"><h3>${name}</h3>
+      <label><input type="checkbox" id="n_${id}_en" ${config.enabled ? 'checked' : ''}> 启用</label>
+      <span id="n_${id}_state"></span></header>
+    ${fields}
+    <div class="duty-actions"><button class="small" id="n_${id}_test">发送测试${id === 'email' ? '邮件' : '消息'}</button>
+      <span class="tip" role="status" id="n_${id}_result">${id === 'email' ? '使用当前表单，发给首位收件人' : '使用当前地址试发，不保存修改'}</span></div>
+  </section>`;
+}
+
 async function renderSettings() {
   const body = $('#notificationBody');
   try {
     const s = await api('/api/v1/admin/notification-settings');
+    if (!body.isConnected) return;
     const cats = s.availableCategories || [];
     const secModeOpts = [['auto', '自动协商（按端口）'], ['none', '不加密'], ['starttls', 'STARTTLS（如 587）'], ['ssl', '隐式 TLS/SSL（如 465）']]
       .map(([v, t]) => `<option value="${v}" ${(s.email.securityMode || 'auto') === v ? 'selected' : ''}>${t}</option>`).join('');
-    body.innerHTML = `<div class="card notification-settings">
-      <p class="text-muted">设置是配置，投递 Tab 是该配置产生的运行结果。修改后约 1 分钟内对新告警生效。</p>
-      <h3>邮件</h3><div class="frow inline"><label><input type="checkbox" id="n_email_en" ${s.email.enabled ? 'checked' : ''}> 启用邮件渠道</label></div>
-      <div class="frow"><label>收件人（每行一个）</label><textarea id="n_email_to">${esc((s.email.recipients || []).join('\n'))}</textarea></div>
-      <div class="form-grid"><div class="frow"><label>SMTP 服务器</label><input id="n_email_host" value="${esc(s.email.smtpHost || '')}"></div><div class="frow"><label>SMTP 端口</label><input id="n_email_port" type="number" value="${esc(s.email.smtpPort || 587)}"></div>
-      <div class="frow"><label>安全模式</label><select id="n_email_sec">${secModeOpts}</select></div>
-      <div class="frow"><label>SMTP 用户名</label><input id="n_email_user" value="${esc(s.email.smtpUsername || '')}"></div><div class="frow"><label>SMTP 密码</label><input id="n_email_pass" type="password" placeholder="${s.email.smtpPassword === UNCHANGED ? '已配置，留空则不修改' : '留空则匿名发送'}"></div>
-      <div class="frow"><label>发件人地址</label><input id="n_email_from" value="${esc(s.email.fromAddress || '')}"></div></div>
-      <div class="frow inline"><button class="small" id="n_email_test">发送测试邮件</button><span class="tip">用当前表单里的配置试发一封，SMTP 服务器返回的原始错误会直接显示</span></div>
-      ${filterBlock('n_email_f', s.email.filter, cats)}
-      <h3>企业微信机器人</h3><div class="frow inline"><label><input type="checkbox" id="n_wecom_en" ${s.wecom.enabled ? 'checked' : ''}> 启用企业微信</label></div><div class="frow"><label>Webhook 地址</label><input id="n_wecom_url" class="mono" type="password" placeholder="${s.wecom.webhookUrl === UNCHANGED ? '已配置，留空则不修改' : '含 access_token，请从企业微信机器人管理页复制'}"></div>
-      <div class="frow inline"><button class="small" id="n_wecom_test">发送测试消息</button><span class="tip">往群里试发一条，机器人返回的原始错误会直接显示</span></div>
-      ${filterBlock('n_wecom_f', s.wecom.filter, cats)}
-      <h3>钉钉机器人</h3><div class="frow inline"><label><input type="checkbox" id="n_ding_en" ${s.dingtalk.enabled ? 'checked' : ''}> 启用钉钉</label></div><div class="frow"><label>Webhook 地址</label><input id="n_ding_url" class="mono" type="password" placeholder="${s.dingtalk.webhookUrl === UNCHANGED ? '已配置，留空则不修改' : '含 access_token，请从钉钉机器人管理页复制'}"></div>
-      <div class="frow inline"><button class="small" id="n_ding_test">发送测试消息</button><span class="tip">往群里试发一条；若机器人安全设置选了「加签」会在这里报错，请改用自定义关键词「备份监控」</span></div>
-      ${filterBlock('n_ding_f', s.dingtalk.filter, cats)}
-      <button class="primary" id="n_save">保存设置</button>
+    const webhook = (id, name, config) => channel(id, name, config, `
+      <div class="frow"><label for="n_${id}_url">Webhook 地址</label>
+        <input id="n_${id}_url" class="mono" type="password" autocomplete="new-password"
+          placeholder="${config.webhookUrl === UNCHANGED ? '已配置，留空则不修改' : '未配置，请复制机器人地址'}"></div>
+      ${filterBlock('n_' + id + '_f', config.filter, cats)}
+      ${id === 'ding' ? '<div class="hint">不支持加签，可使用自定义关键词「备份监控」。</div>' : ''}`);
+    body.innerHTML = `<header class="duty-head"><div>
+      <h1>通知渠道</h1><p>筛选只影响通知，不改变告警。试发不会保存设置，请在收件端核实。</p></div>
+      <div class="duty-actions"><span id="n_state" role="status"></span><button class="primary" id="n_save">保存设置</button></div></header>
+    <div class="notification-settings">
+      ${channel('email', '邮件', s.email, `
+      <div class="frow"><label for="n_email_to">收件人（每行一个）</label><textarea id="n_email_to">${esc((s.email.recipients || []).join('\n'))}</textarea></div>
+      <div class="form-grid"><div class="frow"><label for="n_email_host">SMTP 服务器</label><input id="n_email_host" value="${esc(s.email.smtpHost || '')}"></div><div class="frow"><label for="n_email_port">SMTP 端口</label><input id="n_email_port" type="number" value="${esc(s.email.smtpPort || 587)}"></div>
+      <div class="frow"><label for="n_email_sec">安全模式</label><select id="n_email_sec">${secModeOpts}</select></div>
+      <div class="frow"><label for="n_email_user">SMTP 用户名</label><input id="n_email_user" value="${esc(s.email.smtpUsername || '')}"></div><div class="frow"><label for="n_email_pass">SMTP 密码</label><input id="n_email_pass" type="password" autocomplete="new-password" placeholder="${s.email.smtpPassword === UNCHANGED ? '已配置，留空则不修改' : '留空则匿名发送'}"></div>
+      <div class="frow"><label for="n_email_from">发件人地址</label><input id="n_email_from" value="${esc(s.email.fromAddress || '')}"></div></div>
+      ${filterBlock('n_email_f', s.email.filter, cats)}`)}
+      ${webhook('wecom', '企业微信机器人', s.wecom)}
+      ${webhook('ding', '钉钉机器人', s.dingtalk)}
     </div>
-    <div class="card" id="thresholdCard">${loading()}</div>
-    <div class="card" id="digestCard">${loading()}</div>`;
+    <div class="notification-rules"><div class="card" id="thresholdCard">${loading()}</div>
+      <div class="card" id="digestCard">${loading()}</div></div>`;
+
+    const channels = [
+      ['email', 'email', 'smtpPassword', $('#n_email_pass')],
+      ['wecom', 'wecom', 'webhookUrl', $('#n_wecom_url')],
+      ['ding', 'dingtalk', 'webhookUrl', $('#n_ding_url')]
+    ];
+    const saved = () => {
+      for (const [id, key, field] of channels) {
+        const enabled = s[key].enabled;
+        const label = enabled ? '已启用' : key !== 'email' && !s[key][field] ? '未配置' : '已禁用';
+        body.querySelector(`#n_${id}_state`).innerHTML = `<span class="status status--${enabled ? 'ok' : 'off'}">${label}</span>`;
+      }
+    };
+    saved();
+    let revision = 0;
+    $('.notification-settings').oninput = e => {
+      revision++;
+      $('#n_state').textContent = '有未保存修改';
+      const section = e.target.closest('section');
+      section.querySelector('[id$="_state"]').textContent = '待保存';
+      section.querySelector('[role=status]').textContent = '表单已修改，可重新试发';
+    };
+    function secret(key, field, input) {
+      const value = field === 'smtpPassword' ? input.value : input.value.trim();
+      return value || (s[key][field] === UNCHANGED ? UNCHANGED : null);
+    }
+    function valid(entries) {
+      for (const [, , , input] of entries) {
+        if (/^(?:__UNCHANGED__|[*＊•●·]+)$/i.test(input.value.trim())) {
+          input.focus();
+          toast('请勿输入掩码，保留已配置的凭据请留空', 'err');
+          return false;
+        }
+      }
+      return true;
+    }
 
     const buildEmail = () => ({
       enabled: $('#n_email_en').checked,
@@ -92,21 +170,35 @@ async function renderSettings() {
       securityMode: $('#n_email_sec').value,
       smtpUsername: $('#n_email_user').value.trim() || null,
       // 留空 → 提交掩码常量，后端保留原密码；重新输入 → 提交新明文
-      smtpPassword: $('#n_email_pass').value || (s.email.smtpPassword === UNCHANGED ? UNCHANGED : null),
+      smtpPassword: secret('email', 'smtpPassword', $('#n_email_pass')),
       fromAddress: $('#n_email_from').value.trim() || null,
       filter: readFilter('n_email_f')
     });
 
-    $('#n_save').addEventListener('click', async () => {
+    const save = $('#n_save');
+    save.onclick = async () => {
+      if (save.disabled || !valid(channels)) return;
+      const sent = channels.map(([, , , el]) => el.value);
+      const snapshot = revision;
+      const hook = (id, key, field, el) => ({
+        enabled: $(`#n_${id}_en`).checked, webhookUrl: secret(key, field, el), filter: readFilter(`n_${id}_f`)
+      });
+      const payload = { email: buildEmail(), wecom: hook(...channels[1]), dingtalk: hook(...channels[2]) };
+      save.disabled = true;
       try {
-        await api('/api/v1/admin/notification-settings', { method: 'PUT', body: {
-          email: buildEmail(),
-          wecom: { enabled: $('#n_wecom_en').checked, webhookUrl: $('#n_wecom_url').value.trim() || (s.wecom.webhookUrl === UNCHANGED ? UNCHANGED : null), filter: readFilter('n_wecom_f') },
-          dingtalk: { enabled: $('#n_ding_en').checked, webhookUrl: $('#n_ding_url').value.trim() || (s.dingtalk.webhookUrl === UNCHANGED ? UNCHANGED : null), filter: readFilter('n_ding_f') }
-        } });
-        toast('通知设置已保存', 'ok');
-      } catch (e) { errToast(e); }
-    });
+        const data = await api('/api/v1/admin/notification-settings', { method: 'PUT', body: payload });
+        if (!body.isConnected && draft?.body !== body) return;
+        Object.assign(s, data);
+        channels.forEach(([, key, field, el], i) => {
+          if (el.value === sent[i]) el.value = '';
+          if (s[key][field] === UNCHANGED) el.placeholder = '已配置，留空则不修改';
+        });
+        if (snapshot === revision) saved();
+        body.querySelector('#n_state').textContent = snapshot === revision ? '已保存' : '已保存提交时的设置，仍有修改';
+      } catch (e) {
+        if (body.isConnected) toast(e.status === 403 ? '无权限保存' : '保存失败，请核对收件人、SMTP 和机器人配置', 'err');
+      } finally { save.disabled = false; }
+    };
 
     // 折叠起来的勾选数要在标题上看得见，否则「排除了几类」这件事被折叠藏掉了。
     body.querySelectorAll('[data-cat]').forEach(box => box.addEventListener('change', () => {
@@ -118,30 +210,37 @@ async function renderSettings() {
 
     renderThresholds();
 
-    $('#n_email_test').addEventListener('click', async () => {
-      try {
-        const email = buildEmail();
-        const recipient = (email.recipients || [])[0];
-        if (!recipient) { errToast(new Error('请先在收件人列表里填一个邮箱地址')); return; }
-        await api('/api/v1/admin/notification-settings/test', { method: 'POST', body: { email, recipient } });
-        toast('测试邮件已发送，请检查收件箱', 'ok');
-      } catch (e) { errToast(e); }
-    });
-
-    // 企业微信/钉钉试发：地址框留空则沿用库里已保存的地址（与保存逻辑同一套掩码约定）
-    const bindWebhookTest = (btnId, inputId, channel, saved, okMsg) => {
-      $(btnId).addEventListener('click', async () => {
+    for (const entry of channels) {
+      const [id, key, field, el] = entry;
+      const btn = $(`#n_${id}_test`), result = $(`#n_${id}_result`);
+      btn.onclick = async () => {
+        if (save.disabled) return toast('正在保存，请稍后试发', 'err');
+        if (btn.disabled || !valid([entry])) return;
+        const email = id === 'email' ? buildEmail() : null;
+        const recipient = email?.recipients[0], url = secret(key, field, el);
+        if (email ? !recipient : !url) {
+          toast(email ? '请先填写收件人' : '请先填写 Webhook 地址', 'err');
+          return;
+        }
+        btn.disabled = true;
+        result.textContent = '正在试发…';
+        const snapshot = revision;
         try {
-          const url = $(inputId).value.trim() || (saved === UNCHANGED ? UNCHANGED : '');
-          if (!url) { errToast(new Error('请先填写 webhook 地址')); return; }
-          await api('/api/v1/admin/notification-settings/test-webhook', { method: 'POST', body: { channel, webhookUrl: url } });
-          toast(okMsg, 'ok');
-        } catch (e) { errToast(e); }
-      });
-    };
-    bindWebhookTest('#n_wecom_test', '#n_wecom_url', 'wecom', s.wecom.webhookUrl, '测试消息已发送，请检查企业微信群');
-    bindWebhookTest('#n_ding_test', '#n_ding_url', 'dingtalk', s.dingtalk.webhookUrl, '测试消息已发送，请检查钉钉群');
-  } catch (e) { body.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`; }
+          await api('/api/v1/admin/notification-settings/' + (email ? 'test' : 'test-webhook'), {
+            method: 'POST', body: email ? { email, recipient } : { channel: key, webhookUrl: url }
+          });
+          result.textContent = '测试请求已受理 · 无送达回执';
+        } catch (e) {
+          // 原始异常可能包含机器人地址或认证参数，只展示可识别的原因。
+          const code = e.message?.match(/(?:HTTP|SMTP)\s*\d{3}|超时|认证失败|加签/i)?.[0];
+          result.textContent = e.status === 403 ? '无权限试发' : '试发失败，请核对渠道配置 ' + (code || '');
+        } finally {
+          if (snapshot !== revision) result.textContent += '（试发后表单已修改）';
+          btn.disabled = false;
+        }
+      };
+    }
+  } catch (e) { body.innerHTML = `<div class="empty">通知设置${failure(e)}</div>`; }
 }
 
 /* 告警触发阈值（R25）。
@@ -158,9 +257,9 @@ async function renderThresholds() {
   if (!card) return;
   try {
     const t = await api('/api/v1/admin/alert-thresholds');
+    if (!card.isConnected && !draft?.body.contains(card)) return;
     card.innerHTML = `<h3>告警触发阈值</h3>
-      <p class="text-muted">这里决定告警<strong>什么时候产生</strong>；上面的「发送哪些告警」决定产生之后<strong>发不发通知</strong>。
-        调高阈值会让它在告警页上也一并消失，只是不想被打扰的话改上面那个。</p>
+      <p class="text-muted">阈值决定何时触发告警。如只需减少通知，请调整渠道的发送筛选。</p>
       <div class="form-grid">
         <div class="frow"><label for="th_cpu">客户端 CPU 使用率达到（%）</label>
           <input id="th_cpu" type="number" min="1" max="100" value="${esc(t.clientCpuPercent)}">
@@ -176,13 +275,11 @@ async function renderThresholds() {
           <div class="hint">默认 24。同一条告警一直不恢复时隔这么久重发一封「【仍未恢复】」。</div></div>
       </div>
       <div class="frow inline"><label><input type="checkbox" id="th_recover" ${t.recoveryNotify === false ? '' : 'checked'}> 告警恢复时也发一条「已恢复」</label></div>
-      <div class="hint">默认开。「没有新消息」在收件人那里读起来和「已经好了」是一样的，
-        而这两者差别很大——收到一条明确的恢复，人才知道可以不用管了。
-        代价是消息量接近翻倍（坏一次、好一次），嫌吵可以关掉。
-        只发给<b>当初真的收到过那条告警</b>的渠道，静默期间不发。</div>
+      <div class="hint">仅对原告警已提交的渠道发送恢复通知，静默期间不发。告警状态请在告警页核实。</div>
       <button class="primary" id="th_save">保存阈值</button>`;
-    $('#th_save').addEventListener('click', saveThresholds);
+    card.querySelector('#th_save').addEventListener('click', saveThresholds);
   } catch (e) {
+    if (!card.isConnected && !draft?.body.contains(card)) return;
     card.innerHTML = `<h3>告警触发阈值</h3><div class="empty">加载失败：${esc(e.message)}</div>`;
   }
 }
@@ -196,6 +293,7 @@ async function renderDigest() {
   if (!card) return;
   try {
     const d = await api('/api/v1/admin/daily-digest');
+    if (!card.isConnected && !draft?.body.contains(card)) return;
     card.innerHTML = `<h3>每日健康快报</h3>
       <p class="text-muted">每天固定时刻发一封，逐台列出客户端的在线状态、CPU、内存和源盘可用，
         超过上面那组阈值的数字会标上 ⚠。备份数字只在有内容时才出现。</p>
@@ -203,11 +301,11 @@ async function renderDigest() {
       <div class="frow"><label for="dg_hour">发送时刻（整点，0~23）</label>
         <input id="dg_hour" type="number" min="0" max="23" value="${esc(d.hour)}">
         <div class="hint">默认 9 点：等早上的备份计划都跑完，数字反映的是备份之后的状态。</div></div>
-      <div class="hint">它还有一个说不出口的作用：<b>连续收不到这封信，说明服务端本身可能已经停了</b>——
-        那是这套系统唯一无法自己报出来的故障。关掉它就等于放弃这个信号。</div>
+      <div class="hint">若连续收不到快报，请检查服务端和通知渠道的运行情况。</div>
       <button class="primary" id="dg_save">保存快报设置</button>`;
-    $('#dg_save').addEventListener('click', saveDigest);
+    card.querySelector('#dg_save').addEventListener('click', saveDigest);
   } catch (e) {
+    if (!card.isConnected && !draft?.body.contains(card)) return;
     card.innerHTML = `<h3>每日健康快报</h3><div class="empty">加载失败：${esc(e.message)}</div>`;
   }
 }
@@ -220,10 +318,11 @@ async function saveDigest() {
       enabled: $('#dg_en').checked,
       hour: Number($('#dg_hour').value) || 0
     } });
+    btn.disabled = false;
+    if (!btn.isConnected) return;
     toast('健康快报设置已保存', 'ok');
-    await renderDigest();
   } catch (e) {
-    errToast(e);
+    if (btn.isConnected) errToast(e);
     btn.disabled = false;
   }
 }
@@ -239,39 +338,77 @@ async function saveThresholds() {
       renotifyHours: Number($('#th_renotify').value) || 24,
       recoveryNotify: $('#th_recover').checked
     } });
+    btn.disabled = false;
+    if (!btn.isConnected) return;
     toast('告警阈值已保存', 'ok');
-    await renderThresholds();
   } catch (e) {
-    errToast(e);
+    if (btn.isConnected) errToast(e);
     btn.disabled = false;
   }
 }
 
-async function renderDeliveries() {
-  const st = App.state.notifications;
-  $('#notificationBody').innerHTML = `<div class="toolbar"><select id="n_status"><option value="">全部状态</option>${optsOf(L.notif_status).map(o => `<option value="${o.v}" ${st.status === o.v ? 'selected' : ''}>${o.t}</option>`).join('')}</select>
-    <select id="n_channel"><option value="">全部渠道</option>${optsOf(L.channel).map(o => `<option value="${o.v}" ${st.channel === o.v ? 'selected' : ''}>${o.t}</option>`).join('')}</select><button class="primary" id="n_query">查询</button><span class="tip">通知派发工作器按配置间隔驱动，失败自动重试</span></div><div id="nwrap">${loading()}</div>`;
-  $('#n_status').onchange = () => { st.status = $('#n_status').value; st.page = 1; LOADERS.notifications(); };
-  $('#n_channel').onchange = () => { st.channel = $('#n_channel').value; st.page = 1; LOADERS.notifications(); };
-  $('#n_query').addEventListener('click', () => { st.page = 1; LOADERS.notifications(); });
-  await LOADERS.notifications();
+function stage(r) {
+  if (r.status === 'failed') return '<span class="status status--err pill">发送失败</span>';
+  if (r.status === 'sent') return '<span class="status status--busy">已提交</span><span class="sub">无送达回执</span>';
+  if (r.status === 'pending' && r.attemptCount > 0) return '<span class="status status--wait">待重试</span>';
+  if (r.status === 'pending' && r.attemptCount === 0) return '<span class="status status--off">排队中</span>';
+  return '阶段未知';
 }
-LOADERS.notifications = async function () {
+
+async function renderDeliveries(view) {
   const st = App.state.notifications;
-  const wrap = $('#nwrap'); if (!wrap || st.tab !== 'deliveries') return;
-  try {
+  const options = (list, value) => optsOf(list).map(o =>
+    `<option value="${o.v}" ${value === o.v ? 'selected' : ''}>${o.t}</option>`).join('');
+  $('#notificationBody').innerHTML = `<header class="duty-head">
+    <h1>通知投递</h1><div class="duty-tools">
+      <select aria-label="状态" id="n_status"><option value="">全部状态</option>${options({pending:'排队与待重试',sent:'已提交',failed:'失败'}, st.status)}</select>
+      <select aria-label="渠道" id="n_channel"><option value="">全部渠道</option>${options(L.channel, st.channel)}</select>
+      <button class="primary" id="n_query">查询</button><button data-refresh>刷新</button></div>
+    <p>已提交仅表示渠道受理，无法确认收件端送达或告警恢复。重试取决于派发策略和告警状态。</p>
+    </header><div class="watch-table" id="nwrap">${loading()}</div>`;
+  const wrap = $('#nwrap');
+  $('#n_status').onchange = $('#n_channel').onchange = $('#n_query').onclick = () => {
+    st.status = $('#n_status').value;
+    st.channel = $('#n_channel').value;
+    st.page = 1;
+    view.refresh();
+  };
+  LOADERS.notifications = () => view.refresh();
+  let last;
+  await pollDuty(view, 30000, async current => {
     const q = new URLSearchParams({ page: st.page, pageSize: st.pageSize });
     if (st.status) q.set('status', st.status);
     if (st.channel) q.set('channel', st.channel);
-    const data = await api('/api/v1/admin/notification-deliveries?' + q);
-    st.totalCount = data.totalCount;
-    wrap.innerHTML = tableHtml([
-      { l: '告警', render: r => esc(r.alertTitle || shortId(r.alertId)) },
-      { l: '渠道', render: r => esc(L.channel[r.channel] || r.channel) },
-      { l: '收件人', render: r => `<span class="mono">${esc(r.recipient)}</span>` },
-      { l: '状态', render: r => status('notif_status', r.status) },
-      { l: '尝试次数', num: true, k: 'attemptCount' }, { l: '最近尝试', render: r => fmtDT(r.lastAttemptAt) },
-      { l: '发送成功', render: r => fmtDT(r.sentAt) }, { l: '错误', render: r => `<span class="text-error">${esc((r.errorMessage || '').slice(0, 60))}</span>` }
-    ], data.items, { empty: emptyState('ok', { title: '没有通知投递记录', sub: '当前没有需要关注的发送结果' }) }) + pagerHtml('notifications', st);
-  } catch (e) { wrap.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`; }
-};
+    if (last !== q.toString()) {
+      if (wrap.contains(document.activeElement)) view.returnTo = position(view);
+      wrap.innerHTML = loading();
+    }
+    last = q.toString();
+    try {
+      const data = await api('/api/v1/admin/notification-deliveries?' + q);
+      if (!current()) return;
+      if (!Number.isInteger(data.totalCount) || !Array.isArray(data.items)) throw new Error();
+      st.totalCount = data.totalCount;
+      const pages = Math.max(1, Math.ceil(data.totalCount / st.pageSize));
+      if (st.page > pages) { st.page = pages; return view.refresh(); }
+      const failures = data.items.filter(r => r.status === 'failed').length;
+      const retry = data.items.filter(r => r.status === 'pending' && r.attemptCount > 0).length;
+      repaint(view, () => {
+        wrap.innerHTML = `<div class="duty-results" data-results tabindex="-1">本页
+          <b class="${failures ? 'text-error' : ''}">失败 ${failures}</b> · 待重试 ${retry}${pagerHtml('notifications', st)}</div>`
+          + tableHtml([
+            { l: '告警', render: r => esc(r.alertTitle || shortId(r.alertId)) },
+            { l: '渠道 / 收件人', render: r => `${esc(L.channel[r.channel] || r.channel)}<span class="sub">${redact(r.recipient)}</span>` },
+            { l: '阶段', render: stage },
+            { l: '尝试次数', num: true, render: r => esc(r.attemptCount ?? '未知') },
+            { l: '最近尝试', render: r => absTime(r.lastAttemptAt) },
+            { l: '提交时间', render: r => absTime(r.sentAt) },
+            { l: '失败原因', render: r => r.errorMessage ? `<span class="${r.status === 'failed' ? 'text-error' : 'cell-warn'}">${redact(r.errorMessage)}</span>`
+              : r.status === 'failed' ? '未提供原因' : '—' }
+          ], data.items, { empty: '<div class="empty">当前条件下没有通知投递记录</div>' });
+      });
+    } catch (e) {
+      if (current()) wrap.innerHTML = `<div class="duty-empty" role="alert">投递记录${failure(e)}，请刷新重试</div>`;
+    }
+  });
+}

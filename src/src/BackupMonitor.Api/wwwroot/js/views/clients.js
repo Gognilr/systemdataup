@@ -2,73 +2,144 @@
 import { api } from '../api.js';
 import { App, ACTIONS, LOADERS } from '../state.js';
 import {
-  $, esc, L, optsOf, status, fmtBytes, fmtDT, relTime, shortId,
-  tableHtml, pagerHtml, skeleton, emptyState, hasFilter, batchBarHtml,
-  toast, errToast, confirmModal, formModal, openModal, closeModal, clientName,
-  clientCaps, actBtn, actMenu, runtimeBadge, ipCell, ipDetailRows, laterOf, osCell, lastSeenCell, versionCore
+  $, esc, L, optsOf, status, fmtBytes, fmtDT, absTime, shortId,
+  tableHtml, pagerHtml, skeleton, batchBarHtml, toast, errToast, confirmModal,
+  formModal, openModal, closeModal, clientName, clientCaps, actBtn, actMenu, ipCell, laterOf, osCell, versionCore
 } from '../ui.js';
-import { shell, loading, schedulePoll } from '../app.js';
-import { renderClientRuntimeDetail } from './client-runtime.js';
+import { loading } from '../app.js';
+import { can, isCurrent, mountDuty, pollDuty, repaint, position, failure } from '../duty.js';
+import { activity, renderClientRuntimeDetail } from './client-runtime.js';
+
+const read = path => api('/api/v1/admin/' + path, { signal: AbortSignal.timeout(15000) });
 
 export async function vClients() {
-  // includeRevoked 默认 false：注销是终点，那条记录留在列表里只有干扰作用。
-  // 要看它们走上面的「已注销」这一档。
-  App.state.clients = App.state.clients || { page: 1, pageSize: 20, status: '', keyword: '', totalCount: 0, selected: [], rows: [], includeRevoked: false, sortKey: 'createdAt', sortDesc: true};
-  const st = App.state.clients;
-  $('#app').innerHTML = shell('clients', '客户端管理', `
-    <div class="toolbar">
+  if (location.hash !== '#/clients') return;
+  const st = App.state.clients ??= { page: 1, pageSize: 20, status: '', keyword: '', totalCount: 0,
+    selected: [], rows: [], includeRevoked: false, sortKey: 'createdAt', sortDesc: true };
+  App.batchActs.clients = clientBatchActions.filter(a => can(a.bulk ? 'operations.batch' : 'clients.manage'));
+  const view = mountDuty('clients', '客户端管理', `
+    <section class="duty-head">
+      <div class="duty-title" id="client-summary-chips"><h1>客户端</h1></div>
+      <div class="duty-tools">
+        <a class="button" href="/downloads/BackupMonitor.Agent.Setup.exe" download>下载安装程序</a>
+        <button id="client-advanced-toggle" aria-expanded="false" aria-controls="client-advanced">安装与部署</button>
+        <button data-refresh>刷新</button>
+      </div>
+      <div id="client-advanced" hidden>${deploymentHtml()}</div>
+    </section>
+    <form class="duty-tools" id="clientFilters">
       <div id="client-scope">${scopeTabsHtml(st)}</div>
-      <select id="f_status"><option value="">全部状态</option>${optsOf(L.client_status).map(o => `<option value="${o.v}" ${st.status === o.v ? 'selected' : ''}>${o.t}</option>`).join('')}</select>
-      <input id="f_kw" placeholder="关键字（主机名等）" value="${esc(st.keyword)}" style="min-width:180px">
-      <button class="primary" data-ui-action="loader" data-loader="clients">查询</button>
-      <div class="spacer"></div>
-      <a class="primary button" href="/downloads/BackupMonitor.Agent.Setup.exe" download>下载客户端安装程序</a>
-      <button class="button" id="client-advanced-toggle" data-ui-action="method" data-method="toggleClientAdvanced" aria-expanded="false">高级设置</button>
+      <select id="f_status" aria-label="客户端状态"><option value="">全部状态</option>
+        ${optsOf(L.client_status).map(o => `<option value="${o.v}">${o.t}</option>`).join('')}</select>
+      <input id="f_kw" type="search" aria-label="主机名或显示名称" placeholder="主机名或显示名称" value="${esc(st.keyword)}">
+      <button class="primary" type="submit">查询</button>
+      <button type="reset">清空</button>
+      <span>最后通信取请求和心跳中较晚的时间。点击客户端查看资源采样。</span>
+    </form>
+    <div id="bb-clients"></div>
+    <div id="vwrap">${loading()}</div>`);
+  if (!view) return;
+  view.dataset.preserveActionFocus = '';
+  // 选中范围仅限眼前这一页。勾选、计数和批量目标必须在同一次事件中同步。
+  view.addEventListener('change', e => {
+    if (!e.target.matches('[data-sel],[data-selall]')) return;
+    e.stopPropagation();
+    const all = view.querySelector('[data-selall]');
+    const items = [...view.querySelectorAll('[data-sel]')];
+    if (e.target === all) items.forEach(el => { el.checked = all.checked; });
+    st.selected = items.filter(el => el.checked).map(el => el.dataset.sel);
+    all.checked = st.selected.length === items.length;
+    all.indeterminate = !!st.selected.length && !all.checked;
+    $('#bb-clients').innerHTML = batchBarHtml('clients');
+  });
+  const filters = $('#clientFilters'), statusSelect = $('#f_status'), keyword = $('#f_kw');
+  statusSelect.value = st.status;
+  $('#client-advanced-toggle').onclick = e => {
+    const panel = $('#client-advanced');
+    panel.hidden = !panel.hidden;
+    e.currentTarget.setAttribute('aria-expanded', String(!panel.hidden));
+    if (!panel.hidden && can('system.manage')) loadDeploymentStatus();
+  };
+  if (can('system.manage')) loadDeploymentStatus();
+  function apply(status, includeRevoked = st.includeRevoked) {
+    st.status = statusSelect.value = status;
+    st.includeRevoked = status === 'revoked' || includeRevoked;
+    st.page = 1;
+    st.keyword = keyword.value = keyword.value.trim();
+    repaint(view, () => { $('#client-scope').innerHTML = scopeTabsHtml(st); }, false);
+    view.refresh();
+  }
+  filters.onsubmit = e => { e.preventDefault(); apply(statusSelect.value); };
+  filters.onreset = e => { e.preventDefault(); keyword.value = ''; apply('', false); };
+  statusSelect.onchange = () => apply(statusSelect.value);
+  $('#client-scope').onclick = e => {
+    const scope = e.target.closest('[data-arg]')?.dataset.arg;
+    if (scope) apply(scope === 'revoked' ? 'revoked' : st.status === 'revoked' ? '' : st.status, scope !== 'active');
+  };
+  $('#client-summary-chips').onclick = e => {
+    const value = e.target.closest('[data-filter-value]')?.dataset.filterValue;
+    if (value) apply(st.status === value ? '' : value);
+  };
+  view.addEventListener('toggle', e => {
+    const menu = e.target;
+    if (!menu.matches('.act-menu[open]')) return;
+    const anchor = menu.getBoundingClientRect();
+    const bounds = view.getBoundingClientRect();
+    const height = menu.querySelector('.act-menu-pop').offsetHeight + 8;
+    menu.toggleAttribute('data-above', bounds.bottom - anchor.bottom < height && anchor.top - bounds.top >= height);
+  }, true);
+  view.addEventListener('keydown', e => {
+    const menu = e.target.closest('.act-menu[open]');
+    if (e.key === 'Escape' && menu) {
+      e.stopPropagation();
+      menu.open = false;
+      menu.querySelector('summary').focus();
+    }
+  });
+  LOADERS.clients = () => view.refresh();
+  await pollDuty(view, () => st.rows.some(r => r.runtimeState && r.runtimeState !== 'idle') ? 8000 : 60000,
+    current => Promise.all([loadSummary(view, st, current), loadClients(view, st, current)]));
+}
+
+async function loadSummary(view, st, current) {
+  const root = view.querySelector('#client-summary-chips');
+  try {
+    const d = await read('reports/client-summary');
+    if (!current()) return;
+    if (!Number.isInteger(d?.totalClients) || d.totalClients < 0 || !Array.isArray(d.byStatus) ||
+        d.byStatus.some(x => !x?.value || !Number.isInteger(x.count) || x.count < 0) ||
+        d.byStatus.reduce((n, x) => n + x.count, 0) !== d.totalClients) throw Error();
+    const chips = d.byStatus.map(x => `<button class="filter-chip" data-focus="chip-${esc(x.value)}"
+      data-filter-value="${esc(x.value)}" aria-pressed="${st.status === x.value}">${esc(L.client_status[x.value] || x.value)} <strong>${x.count}</strong></button>`).join('');
+    repaint(view, () => { root.innerHTML = `<h1>全部客户端 ${d.totalClients}</h1>${chips}`; }, false);
+  } catch (e) {
+    if (current()) repaint(view, () => { root.innerHTML = `<h1>客户端</h1><span class="cell-warn">全局统计${failure(e)}</span>`; }, false);
+  }
+}
+
+function deploymentHtml() {
+  return `<div id="deployment-status-card" class="card" role="status">${can('system.manage') ? '正在读取部署状态…' : '无权限查看部署状态'}</div>
+    <div class="card onboarding-card">
+      <div class="dashboard-section-head"><h2>新电脑安装</h2><small>确认登记模式与窗口后再安装</small></div>
+      <ol class="onboarding-steps">
+        <li><strong>下载</strong><span>将安装程序复制到目标电脑。</span></li>
+        <li><strong>运行</strong><span>双击 BackupMonitor.Agent.Setup.exe，检查发现的服务器地址。</span></li>
+        <li><strong>安装</strong><span>按部署模式完成登记，回到列表核对审批和通信状态。</span></li>
+      </ol>
+      <p>Windows Server 2016 及以上可直接安装。2012 / 2012 R2 请先安装 KB2999226 和 VC++ 2015-2022 运行库。可先在目标机运行 check-prereq.cmd 自检。</p>
     </div>
-    <p class="text-muted">Windows Server 2016 及以上可直接安装。Server 2012 / 2012 R2 需先打系统补丁 KB2999226（走 Windows Update 全量更新即可）并安装 <a href="/downloads/VC_redist.x64.exe" download>VC++ 2015-2022 运行库</a>，否则安装程序无法启动。不确定时先下载 <a href="/downloads/check-prereq.cmd" download>安装前自检 check-prereq.cmd</a> 在目标机上双击运行。</p>
-    <div id="client-advanced" class="card" hidden>
-      <div class="dashboard-section-head"><h2>高级部署</h2><small>仅在 Secure 模式或运维人员使用</small></div>
-      <p class="text-muted">局域网一键安装不需要令牌。只有使用 Secure 部署模式时，才需要创建注册令牌或下载兼容包。</p>
+    <div class="card">
+      <h2>高级部署</h2>
+      <p>Secure 模式需要注册令牌。ZIP 包内的 install-agent.ps1 需要 PowerShell 3.0 以上。</p>
       <div class="toolbar compact-toolbar">
         <a class="button" href="#/registration-tokens">管理注册令牌</a>
         <a class="button" href="/downloads/BackupMonitor.Agent.zip" download>下载兼容 ZIP 包</a>
         <a class="button" href="/downloads/VC_redist.x64.exe" download>下载 VC++ 2015-2022 运行库</a>
         <a class="button" href="/downloads/check-prereq.cmd" download>下载安装前自检脚本</a>
       </div>
-      <p class="text-muted">ZIP 包里的 install-agent.ps1 需要 PowerShell 3.0 以上。Server 2012 R2 出厂是 PowerShell 4.0，满足要求；更低的系统请改用 EXE 安装程序。</p>
-    </div>
-    <div id="deployment-status-card" class="card" role="status" aria-live="polite">正在读取部署状态…</div>
-    <div class="card onboarding-card">
-      <div class="dashboard-section-head"><h2>新电脑怎么装</h2><small>局域网自动登记，无需复制令牌</small></div>
-      <ol class="onboarding-steps">
-        <li><strong>下载</strong><span>点击上方“下载客户端安装程序”，把 EXE 复制到新电脑。</span></li>
-        <li><strong>双击</strong><span>双击 <code>BackupMonitor.Agent.Setup.exe</code>，安装器会自动发现局域网服务器。</span></li>
-        <li><strong>安装</strong><span>确认服务器后点击“安装”；Agent 服务和托盘会自动启动，客户端会立即上线。</span></li>
-      </ol>
-    </div>
-    <div id="client-summary-chips" class="filter-chips" aria-label="客户端状态分布"></div>
-    <div id="bb-clients">${batchBarHtml('clients')}</div>
-    <div id="vwrap">${loading()}</div>`);
-  loadDeploymentStatus();
-  $('#f_status').onchange = () => {
-    st.status = $('#f_status').value;
-    // 从下拉里挑「已注销」时也要真的能看见它们，否则筛出来永远是空的。
-    if (st.status === 'revoked') st.includeRevoked = true;
-    st.page = 1;
-    vClients();
-  };
-  $('#f_kw').onkeydown = ev => { if (ev.key === 'Enter') { st.keyword = ev.target.value.trim(); st.page = 1; LOADERS.clients(); } };
-  api('/api/v1/admin/reports/client-summary').then(summary => {
-    const wrap = $('#client-summary-chips');
-    if (!wrap) return;
-    wrap.innerHTML = (summary.byStatus || []).map(item => `<button class="filter-chip${st.status === item.value ? ' active' : ''}" data-ui-action="filter" data-filter-key="clients" data-filter-field="status" data-filter-value="${esc(item.value)}">${esc(L.client_status[item.value] || item.value)} <strong>${esc(item.count)}</strong></button>`).join('');
-  }).catch(() => {});
-  await LOADERS.clients();
+    </div>`;
 }
 
-/* 「在用 / 已注销 / 全部」三档。
-   注销之后那台机器不会再有任何动静，却一直占着列表的一行——而这一页每天被打开
-   是为了看在用的机器有没有问题。默认只列在用的，注销的收进第二档，需要时才看。 */
 /* 「落后」有两种，处置完全不同，所以要说清是哪一种。
 
    Agent 落后 → 下发一次升级就完事。
@@ -93,36 +164,17 @@ function scopeOf(st) {
 
 function scopeTabsHtml(st) {
   const cur = scopeOf(st);
-  const tabs = [['active', '在用'], ['revoked', '已注销'], ['all', '全部']];
+  const tabs = [['active', '未注销'], ['revoked', '已注销'], ['all', '全部']];
   return `<div class="segmented" role="group" aria-label="客户端范围">${tabs.map(([v, t]) =>
-    `<button class="seg${cur === v ? ' active' : ''}" data-ui-action="method" data-method="clientScope" data-arg="${v}"${cur === v ? ' aria-current="true"' : ''}>${esc(t)}</button>`
+    `<button class="seg${cur === v ? ' active' : ''}" type="button" data-focus="scope-${v}" data-arg="${v}"${cur === v ? ' aria-current="true"' : ''}>${esc(t)}</button>`
   ).join('')}</div>`;
 }
-
-App.clientScope = function (scope) {
-  const st = App.state.clients;
-  if (!st) return;
-  st.status = scope === 'revoked' ? 'revoked' : '';
-  st.includeRevoked = scope !== 'active';
-  st.page = 1;
-  // 选择留在上一档里没有意义：切档之后那几行多半已经不在表上了。
-  st.selected = [];
-  vClients();
-};
-
-App.toggleClientAdvanced = function () {
-  const panel = $('#client-advanced');
-  const button = $('#client-advanced-toggle');
-  if (!panel || !button) return;
-  panel.hidden = !panel.hidden;
-  button.setAttribute('aria-expanded', String(!panel.hidden));
-};
 
 async function loadDeploymentStatus() {
   const wrap = $('#deployment-status-card');
   if (!wrap) return;
   try {
-    const d = await api('/api/v1/admin/deployment-status');
+    const d = await read('deployment-status');
     const dbOk = d.databaseStatus === 'healthy';
     const autoText = d.automaticEnrollment ? '局域网自动登记已启用' : 'Secure 模式：需要注册令牌';
 
@@ -138,7 +190,7 @@ async function loadDeploymentStatus() {
     const openButton = d.automaticEnrollment
       ? `<div class="enroll-window">
            <div><span class="text-muted">免令牌登记窗口：</span>${windowText}</div>
-           <button class="button" id="open-enrollment-window">再开放 ${esc(minutes)} 分钟</button>
+           ${can('clients.manage') ? `<button class="button" id="open-enrollment-window">再开放 ${esc(minutes)} 分钟</button>` : ''}
            <div class="hint">这个窗口只管一件很窄的事：<b>新机器不带令牌</b>的局域网登记。
              已注册的客户端走 mTLS 证书，带令牌注册的机器走令牌校验，两者都不受它影响——
              窗口关着不会让任何已有客户端断掉。</div>
@@ -147,7 +199,7 @@ async function loadDeploymentStatus() {
     wrap.innerHTML = `<div class="dashboard-section-head"><h2>部署状态</h2><small>${d.checkedAtUtc ? fmtDT(d.checkedAtUtc) : ''}</small></div>
       <div class="deployment-status-grid">
         <div><span>服务器地址</span><strong class="mono">${esc(d.serverAddress)}</strong></div>
-        <div><span>服务状态</span><strong class="status status--ok">运行中</strong></div>
+        <div><span>服务状态</span><strong>${d.serverStatus === 'running' ? '运行中' : esc(d.serverStatus || '未知')}</strong></div>
         <div><span>数据库状态</span><strong class="status status--${dbOk ? 'ok' : 'err pill'}">${dbOk ? '正常' : esc(d.databaseStatus || '未知')}</strong></div>
         <div><span>客户端安装包</span><strong>${esc(d.clientInstallerVersion || '未知')}</strong></div>
       </div>
@@ -170,124 +222,147 @@ App.openEnrollmentWindow = async function () {
   }
 };
 
-LOADERS.clients = async function () {
-  const st = App.state.clients;
-  const wrap = $('#vwrap'); if (!wrap) return;
-  clearTimeout(App.timer);
-  try {
-    const q = new URLSearchParams({ page: st.page, pageSize: st.pageSize });
-    if (st.sortKey) { q.set('sortBy', st.sortKey); q.set('sortDescending', String(st.sortDesc !== false)); }
-    if (st.status) q.set('status', st.status);
-    if (st.includeRevoked) q.set('includeRevoked', 'true');
-    if (st.keyword) q.set('keyword', st.keyword);
-    // 版本漂移状态与列表并行取。它失败不阻断列表——落后标记是附加信息，
-    // 而「客户端列表打不开」是完全不同量级的问题（R11）。
-    const [data, versionStatus] = await Promise.all([
-      api('/api/v1/admin/clients?' + q),
-      api('/api/v1/admin/clients/agent-version-status').catch(() => null)
-    ]);
-    const bundledVersion = versionStatus?.bundledVersion || null;
-    const outdatedIds = new Set((versionStatus?.outdatedClients || []).map(c => c.clientId));
-    st.totalCount = data.totalCount;
-    // 批量条要按选中行的状态决定哪些按钮能点，判据是整行而不只是 id。
-    st.rows = data.items || [];
-    const filtered = hasFilter(st, ['status', 'keyword']);
-    const empty = !filtered
-      ? emptyState('first', { glyph: '⌗', title: '还没有客户端', sub: '从上方下载客户端安装程序并完成安装后，客户端会自动出现在这里' })
-      : emptyState('filter', { key: 'clients', title: `没有匹配「${st.keyword || L.client_status[st.status] || ''}」的客户端` });
-    wrap.innerHTML = tableHtml([
-      { l: '客户端', k: 'hostname', sort: true, render: r => `<a href="#/clients/${esc(r.id)}"><b>${esc(clientName(r))}</b></a>${maintenanceBadge(r)}<span class="sub mono">${esc(r.hostname)}</span>` },
-      { l: '分组', k: 'clientGroupName' },
-      { l: '系统', render: r => osCell(r) },
-      // 落后的机器要在列表上一眼看得出来（R11）。此前一台两年没升过级的 Agent
-      // 和一台昨天刚装的长得一模一样——直到某个只在新版本里修好的缺陷在它身上复现。
-      { l: 'Agent', k: 'agentVersion', sort: true,
-        render: r => outdatedIds.has(r.id)
-          ? `${esc(r.agentVersion || '未知')}<span class="sub cell-warn">${
-              esc(outdatedReason(versionStatus, r.id, r.agentVersion, bundledVersion))}</span>`
-          : esc(r.agentVersion || '—') },
-      // 找一台机器最常用的线索就是 IP，为看一眼 IP 逐台点进详情抽屉是没有道理的。
-      // 这里放服务端观测到的对端地址而不是自报的网卡列表：它只有一个值、永远最新。
-      { l: 'IP', render: r => ipCell(r) },
-      // 「在线」只回答"连得上吗"。真正决定"现在能不能动它"的是它正在干什么，
-      // 所以两个状态并排放：连接状态 + 运行状态。
-      { l: '状态', k: 'status', sort: true, render: r => status('client_status', r.status) + runtimeBadge(r) },
-      { l: '证书剩余', render: r => r.certificateRemainingDays == null ? '—' : `${esc(r.certificateRemainingDays)} 天` },
-      // 「最近通信」而不是「最近心跳」：在线/离线判定用的就是这个时间
-      // （服务端最近一次收到这台机器的任何请求，取它与心跳的较晚者）。
-      // 显示心跳、判定却看别的，人拿着离线告警来对这一列会怎么对都对不上。
-      { l: '最近通信', k: 'lastHeartbeatAt', sort: true, render: r => lastSeenCell(r) },
-      { l: '告警', num: true, render: r => r.activeAlertCount ? `<span class="status status--err pill">${esc(r.activeAlertCount)}</span>` : '0' },
-      { l: '任务数', num: true, k: 'taskCount' },
-      // 按钮开关一律走 clientCaps：离线的机器下发指令只会静默排队到过期，
-      // 已禁用/已注销的会被服务端 409，正在上传的机器不该在这时候被禁用或注销。
-      { l: '操作', render: r => {
-        const caps = clientCaps(r);
-        if (caps.canApprove) {
-          return [
-            actBtn({ label: '审批', view: 'clients', action: 'approve', id: r.id, cls: 'primary' }),
-            actBtn({ label: '拒绝', view: 'clients', action: 'reject', id: r.id, cls: 'danger' })
-          ].join(' ');
-        }
-        // 主操作只留「刷新指标」——日常真正会点的就这一个。
-        // 启用/禁用/注销收进溢出菜单：它们不是日常动作，而「注销」不可恢复，
-        // 原先它和「刷新指标」一样大小、挨在一起，误点一次就没得救了。
-        const primary = actBtn({
-          label: '刷新指标', view: 'clients', action: 'metrics', id: r.id,
-          allowed: caps.canDispatch, why: caps.whyDispatch, hint: caps.whyDispatch
-        });
-        const more = actMenu([
-          // 改名和改分组不看状态：它们只动服务端自己的记录，离线甚至已注销的机器也该能整理。
-          actBtn({ label: '重命名 / 改分组', view: 'clients', action: 'edit', id: r.id, small: false }),
-          // 「这台机器上还有没有别的备份没被监控起来」——这个问题此前无法回答。
-          actBtn({ label: '探测备份目录', view: 'clients', action: 'probe', id: r.id,
-            allowed: caps.canDispatch, why: caps.whyDispatch, small: false }),
-          caps.canEnable
-            ? actBtn({ label: '启用', view: 'clients', action: 'enable', id: r.id, cls: 'primary', small: false })
-            : actBtn({ label: '禁用', view: 'clients', action: 'disable', id: r.id, allowed: caps.canDisable, why: caps.whyDisable, small: false }),
-          // 停机检修时不该有人被半夜叫醒。维护期间告警照常产生（界面上仍是真相），
-          // 只是不往钉钉和邮箱发。
-          r.maintenanceUntil
-            ? actBtn({ label: '结束维护', view: 'clients', action: 'maintenance-end', id: r.id, small: false })
-            : actBtn({ label: '进入维护模式', view: 'clients', action: 'maintenance', id: r.id, small: false }),
-          actBtn({ label: '注销', view: 'clients', action: 'revoke', id: r.id, cls: 'danger', allowed: caps.canRevoke, why: caps.whyRevoke, small: false }),
-          // 已注销的机器不会再有任何动静，它那一行留着只是占地方。
-          // 删除只清这条记录本身（连同心跳、指令、告警这些附属行）——名下还有备份任务时
-          // 服务端会拒绝，备份数据的去留只在「备份任务」页决定。
-          r.status === 'revoked'
-            ? actBtn({ label: '删除记录', view: 'clients', action: 'delete', id: r.id, cls: 'danger', small: false })
-            : ''
-        ].filter(Boolean));
-        return `${primary} ${more}`;
-      } }
-    ], data.items, { empty, stateKey: 'clients' }) + pagerHtml('clients', st);
-    const bb = $('#bb-clients');
-    if (bb) bb.outerHTML = `<div id="bb-clients">${batchBarHtml('clients')}</div>`;
-    // 状态分布标签也会改 st.status，那条路径只重刷表格——不同步的话，
-    // 点了「已注销」标签，上面高亮的还是「在用」。
-    const scope = $('#client-scope');
-    if (scope) scope.innerHTML = scopeTabsHtml(st);
+function rowActions(r) {
+  const caps = clientCaps(r);
+  const button = (action, label, opts = {}) => actBtn({ view: 'clients', action, label, id: r.id, ...opts });
+  if (caps.canApprove) return can('clients.manage')
+    ? `${button('approve', '审批', { cls: 'primary' })} ${button('reject', '拒绝', { cls: 'danger' })}` : '—';
+  const probe = can('tasks.manage') ? button('probe', '探测备份目录', {
+    allowed: caps.canDispatch, why: caps.whyDispatch, small: false
+  }) : '';
+  if (!can('clients.manage')) return probe;
+  const primary = button('metrics', '刷新指标', { allowed: caps.canDispatch, why: caps.whyDispatch, hint: caps.whyDispatch });
+  const more = actMenu([
+    button('edit', '重命名 / 改分组', { small: false }),
+    probe,
+    caps.canEnable
+      ? button('enable', '启用', { cls: 'primary', small: false })
+      : button('disable', '禁用', { allowed: caps.canDisable, why: caps.whyDisable, small: false }),
+    r.maintenanceUntil ? button('maintenance-end', '结束维护', { small: false }) : button('maintenance', '进入维护模式', { small: false }),
+    button('revoke', '注销', { cls: 'danger', allowed: caps.canRevoke, why: caps.whyRevoke, small: false }),
+    r.status === 'revoked' ? button('delete', '删除记录', { cls: 'danger', small: false }) : ''
+  ]);
+  return `${primary} ${more}`;
+}
 
-    // 运行状态是会自己变的：不刷新的话，界面会一直停在"上传中"，
-    // 那几个因此变灰的按钮也就一直灰着，人只能猜要不要手动刷。
-    // 只在真有机器在干活时才轮询；route() 切页时会 clearTimeout(App.timer)。
-    if (data.items.some(r => r.runtimeState && r.runtimeState !== 'idle'))
-      schedulePoll('clients', LOADERS.clients, 8000);
-  } catch (e) { wrap.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`; }
-};
+function clientTable(st, versions) {
+  const outdated = new Set(versions?.outdatedClients?.map(c => c.clientId));
+  const filtered = st.keyword || st.status;
+  const cols = [
+    { l: '客户端 / 主机名', k: 'hostname', sort: true, render: r =>
+      `<a href="#/clients/${esc(r.id)}"><b>${esc(clientName(r))}</b></a>${maintenanceBadge(r)}<span class="sub mono">${esc(r.hostname)}</span>` },
+    { l: '状态', k: 'status', sort: true, render: r =>
+      `${status('client_status', r.status)}<span class="sub">${activity(r)}</span>` },
+    { l: '最后通信', render: r => absTime(laterOf(r.lastSeenAt, r.lastHeartbeatAt)) },
+    { l: '最近心跳', k: 'lastHeartbeatAt', sort: true, render: r => absTime(r.lastHeartbeatAt) },
+    { l: 'IP / 分组', render: r => `${ipCell(r)}<span class="sub">${esc(r.clientGroupName || '未分组')}</span>` },
+    { l: 'Agent / 系统', k: 'agentVersion', sort: true, render: r =>
+      `${esc(r.agentVersion || '未知')}${outdated.has(r.id) ? `<span class="cell-warn"> · ${esc(outdatedReason(versions, r.id, r.agentVersion, versions.bundledVersion))}</span>` : ''}
+       <span class="sub">${osCell(r)}</span>` },
+    { l: '证书剩余', num: true, render: r => r.certificateRemainingDays == null ? '—' : `${esc(r.certificateRemainingDays)} 天` },
+    { l: '告警 / 任务', num: true, render: r =>
+      `${r.activeAlertCount > 0 ? `<span class="status status--err pill">${esc(r.activeAlertCount)}</span>` : esc(r.activeAlertCount ?? '—')} / ${esc(r.taskCount ?? '—')}` }
+  ];
+  if (can('clients.manage') || can('tasks.manage')) cols.push({ l: '操作', num: true, render: rowActions });
+  return tableHtml(cols, st.rows, { stateKey: 'clients', rowKey: r => r.id,
+    empty: `<div class="duty-empty">${filtered ? '没有匹配当前筛选条件的客户端' : '当前范围内没有客户端，可在上方查看安装与部署说明。'}</div>` });
+}
+
+function prepareTable(wrap, st) {
+  if (!App.batchActs.clients.length) wrap.querySelectorAll('.tsel').forEach(el => el.remove());
+  for (const sort of wrap.querySelectorAll('[data-sort-column]')) {
+    const button = document.createElement('button');
+    button.dataset.focus = 'sort-' + sort.dataset.sortColumn;
+    Object.assign(button.dataset, sort.dataset);
+    button.append(...sort.childNodes);
+    sort.replaceWith(button);
+  }
+  for (const tr of wrap.querySelectorAll('tr[data-row-key]')) {
+    const menu = tr.querySelector('.act-menu summary');
+    if (menu) menu.dataset.focus = 'more-' + tr.dataset.rowKey;
+    tr.querySelector('[data-sel]')?.setAttribute('aria-label', '选择 ' + tr.querySelector('a').textContent);
+  }
+  const all = wrap.querySelector('[data-selall]');
+  if (all) all.indeterminate = !!st.selected.length && !all.checked;
+}
+
+async function loadClients(view, st, current) {
+  const wrap = view.querySelector('#vwrap');
+  const q = new URLSearchParams({ page: st.page, pageSize: st.pageSize,
+    sortBy: st.sortKey, sortDescending: st.sortDesc });
+  if (st.status) q.set('status', st.status);
+  if (st.includeRevoked) q.set('includeRevoked', 'true');
+  if (st.keyword) q.set('keyword', st.keyword);
+  const changed = view.query && view.query !== String(q);
+  if (changed) {
+    st.selected = [];
+    $('#bb-clients').replaceChildren();
+    if (wrap.contains(document.activeElement)) view.returnTo = { ...position(view), top: 0 };
+    wrap.inert = true;
+  }
+  view.query = String(q);
+  try {
+    const [data, versions] = await Promise.all([
+      read('clients?' + q),
+      read('clients/agent-version-status').catch(() => null)
+    ]);
+    if (!current() || location.hash !== '#/clients') return;
+    if (!Number.isInteger(data?.totalCount) || data.totalCount < 0 || !Array.isArray(data.items) ||
+        data.items.length > data.totalCount || data.items.some(r => !r?.id || !r.status)) throw Error();
+    const last = Math.max(1, Math.ceil(data.totalCount / st.pageSize));
+    if (st.page > last) {
+      st.page = last;
+      return loadClients(view, st, current);
+    }
+    if (data.totalCount && !data.items.length) throw Error();
+    st.totalCount = data.totalCount;
+    st.rows = data.items;
+    st.selected = st.selected.filter(id => st.rows.some(r => r.id === id));
+    const scope = { active: '未注销', revoked: '已注销', all: '全部' }[scopeOf(st)];
+    const label = [scope, st.status !== 'revoked' && L.client_status[st.status], st.keyword && `“${st.keyword}”`].filter(Boolean).join(' · ');
+    const drift = Array.isArray(versions?.outdatedClients) ? versions : null;
+    const menu = wrap.querySelector('.act-menu[open]');
+    const opened = menu?.closest('tr').dataset.rowKey;
+    wrap.inert = false;
+    if (changed) view.scrollTop = 0;
+    repaint(view, () => {
+      wrap.innerHTML = `<div class="duty-results" data-results tabindex="-1"><strong>${esc(label)}</strong>
+        <span>列表获取于 ${fmtDT(new Date())}</span>${drift ? '' : '<span class="cell-warn">版本比对不可用</span>'}
+        ${pagerHtml('clients', st)}</div><div class="monitor-table">${clientTable(st, drift)}</div>`;
+      prepareTable(wrap, st);
+      if (opened && !changed) {
+        const next = wrap.querySelector(`[data-row-key="${CSS.escape(opened)}"] .act-menu`);
+        if (next) {
+          next.toggleAttribute('data-above', menu.hasAttribute('data-above'));
+          next.open = true;
+        }
+      }
+      $('#bb-clients').innerHTML = batchBarHtml('clients');
+    });
+  } catch (e) {
+    if (!current()) return;
+    st.rows = [];
+    st.selected = [];
+    wrap.inert = false;
+    repaint(view, () => {
+      $('#bb-clients').replaceChildren();
+      wrap.innerHTML = `<div class="duty-empty" data-results tabindex="-1" role="alert">客户端列表${failure(e)}，请刷新重试</div>`;
+    });
+  }
+}
 
 /* §5.2 批量动作：选中行后工具条变形出现（逐条调用既有端点，无需后端改动）*/
 App.batchActs = App.batchActs || {};
 /* 每一项都写清「什么样的机器轮得上」。判据与单行按钮共用 clientCaps——
    已注销的机器选中之后，这些按钮原先全是亮的，点下去服务端一律 409。 */
-App.batchActs.clients = [
+const clientBatchActions = [
   { t: '立即备份', primary: true, bulk: true,
     allow: r => clientCaps(r).canUpload, why: '所选机器都不能下发备份（离线、已禁用/已注销，或正忙）',
     fn: async ids => {
       const d = await api('/api/v1/admin/operations/precheck-batches', { method: 'POST', body: {
         scope: { clientIds: ids }, onlyEnabled: true
       } });
-      toast(`已让 ${d.dispatchedCommands} 个任务开始备份，另有 ${d.skippedTasks} 个跳过（未启用或客户端不可用）`, 'ok');
+      toast(`已下发 ${d.dispatchedCommands} 条预检指令，另有 ${d.skippedTasks} 个跳过（未启用或客户端不可用）`, 'ok');
     } },
   // 这条走的是「我已经知道要传哪一份」的路子，日常不该用到——日常用上面的「立即备份」。
   { t: '按编号补传（高级）', bulk: true,
@@ -357,24 +432,21 @@ function maintenanceBadge(r) {
 }
 
 ACTIONS['clients:maintenance'] = async id => {
-  const vals = await formModal('进入维护模式', [
+  formModal('进入维护模式', [
     { name: 'hours', label: '维护多久', type: 'select', value: '4',
       options: [
         { v: '1', t: '1 小时' }, { v: '2', t: '2 小时' }, { v: '4', t: '4 小时' },
         { v: '8', t: '8 小时' }, { v: '24', t: '24 小时' }, { v: '72', t: '3 天' }
       ],
       hint: '到点自动恢复，不需要你记得关。提前做完可以随时点「结束维护」。' },
-    { name: 'reason', label: '维护原因', type: 'text', value: '',
-      hint: '必填。三个月后回头看审计日志，「为什么那天静默了」是唯一想知道的事。' }
-  ], '进入维护');
-  if (!vals) return;
-  if (!vals.reason || !vals.reason.trim()) { errToast(new Error('请填写维护原因')); return; }
-
-  await api(`/api/v1/admin/clients/${id}/maintenance`, { method: 'POST', body: {
-    hours: Number(vals.hours) || 4, reason: vals.reason.trim()
-  } });
-  toast('已进入维护模式：期间告警照常产生，但不再发通知', 'ok');
-  await LOADERS.clients();
+    { name: 'reason', label: '维护原因', type: 'text', required: true }
+  ], async vals => {
+    await api(`/api/v1/admin/clients/${id}/maintenance`, { method: 'POST', body: {
+      hours: Number(vals.hours), reason: vals.reason
+    } });
+    toast('已进入维护模式，期间告警照常产生，暂停发送通知', 'ok');
+    await LOADERS.clients();
+  }, '进入维护');
 };
 
 ACTIONS['clients:maintenance-end'] = async id => {
@@ -416,21 +488,24 @@ ACTIONS['clients:reject'] = async id => {
    从不碰这两项，所以改完不会被下一次心跳冲掉，重装（supersede 重新登记）也会继承过去。
    当前值现取详情而不是拿列表行里的：这个动作一天用不了几次，多一次请求换"改的是最新值"。 */
 ACTIONS['clients:edit'] = async id => {
+  const view = $('#view');
   const [d, groups] = await Promise.all([
-    api(`/api/v1/admin/clients/${id}`),
-    // 分组读不到不该把改名也一起挡掉——退化成只有「不分组」一个选项，名字照样能改。
-    api('/api/v1/admin/clients/groups').catch(() => [])
+    read(`clients/${id}`),
+    read('clients/groups').catch(() => null)
   ]);
+  if (!isCurrent(view)) return;
+  const editable = Array.isArray(groups) && (!d.clientGroupId || groups.some(g => g.id === d.clientGroupId));
   const options = [{ v: '', t: '不分组' }].concat((groups || []).map(g => ({ v: g.id, t: g.name })));
   formModal(`重命名 / 改分组：${clientName(d)}`, [
     { name: 'displayName', label: '显示名称', type: 'text', required: true, value: d.displayName,
       hint: `只改界面上的称呼，主机名（${d.hostname}）不变；客户端重启、重装后这个名字都保留` },
-    { name: 'clientGroupId', label: '分组', type: 'select', value: d.clientGroupId || '', options,
+    editable ? { name: 'clientGroupId', label: '分组', type: 'select', value: d.clientGroupId || '', options,
       hint: options.length > 1 ? '' : '还没有建过任何客户端分组，暂时只能选「不分组」' }
+      : { name: 'groupNotice', type: 'static', html: '分组信息不可用，保存名称会保留原分组。' }
   ], async v => {
     await api(`/api/v1/admin/clients/${id}`, { method: 'PATCH', body: {
       displayName: v.displayName,
-      clientGroupId: v.clientGroupId || null
+      ...(editable ? { clientGroupId: v.clientGroupId || null } : {})
     } });
     toast('已保存', 'ok'); LOADERS.clients();
   }, '保存');
@@ -522,77 +597,55 @@ function probeResultHtml(response) {
 
 ACTIONS['clients:metrics'] = async id => {
   const d = await api(`/api/v1/admin/clients/${id}/refresh-metrics`, { method: 'POST' });
-  toast(`刷新指标指令已下发（指令 ${shortId(d.commandId)}）`, 'ok');
+  toast(`指令 ${shortId(d.commandId)} 已下发，请等待下次心跳上报指标`, 'ok');
 };
 
-async function legacyClientDetail(id) {
-  $('#app').innerHTML = shell('clients', '客户端详情', loading());
-  try {
-    const d = await api(`/api/v1/admin/clients/${id}`);
-    const m = d.lastMetrics;
-    $('#view').innerHTML = `
-    <div class="toolbar"><a href="#/clients">← 返回客户端列表</a><div class="spacer"></div>
-      <button data-ui-action="act" data-view="clients" data-action="metrics" data-id="${esc(d.id)}">下发刷新指标</button></div>
-    <div class="card"><b>${esc(clientName(d))}</b> <span class="sub mono">${esc(d.hostname)}</span> ${status('client_status', d.status)}
-      <div class="kv" style="margin-top:12px">
-        <div class="row"><div class="k">主机名</div><div class="v mono">${esc(d.hostname)}</div></div>
-        <div class="row"><div class="k">机器 ID</div><div class="v mono">${esc(d.machineId || '—')}</div></div>
-        <div class="row"><div class="k">系统 / 架构</div><div class="v">${esc(d.osName || '—')} ${esc(d.osVersion || '')} / ${esc(d.architecture || '—')}</div></div>
-        ${ipDetailRows(d)}
-        <div class="row"><div class="k">Agent 版本</div><div class="v">${esc(d.agentVersion || '—')}</div></div>
-        <div class="row"><div class="k">升级执行器</div><div class="v">${d.updaterVersion
-          ? esc(d.updaterVersion)
-          : '<span class="sub">未装或未上报（1.3.2 起上报）</span>'}</div></div>
-        <div class="row"><div class="k">分组</div><div class="v">${esc(d.clientGroupName || '—')}</div></div>
-        <div class="row"><div class="k">最近通信</div><div class="v">${fmtDT(laterOf(d.lastSeenAt, d.lastHeartbeatAt))}</div></div>
-        <div class="row"><div class="k">最近心跳</div><div class="v">${fmtDT(d.lastHeartbeatAt)}</div></div>
-        <div class="row"><div class="k">审批信息</div><div class="v">${d.approvedAt ? fmtDT(d.approvedAt) + '（' + esc(d.approvedByName || '') + '）' : '未审批'}</div></div>
-        <div class="row"><div class="k">证书指纹</div><div class="v mono">${esc(d.certificateThumbprint || '—')}</div></div>
-        <div class="row"><div class="k">证书有效期</div><div class="v">${fmtDT(d.certificateExpiresAt)}</div></div>
-        <div class="row"><div class="k">时钟偏移</div><div class="v">${d.timeOffsetSeconds != null ? esc(d.timeOffsetSeconds) + ' 秒' : '—'}</div></div>
-        <div class="row"><div class="k">备注</div><div class="v">${esc(d.notes || '—')}</div></div>
-      </div></div>
-    ${m ? `<div class="card"><b>最近指标</b>（${fmtDT(m.receivedAt)}）      <div class="kv" style="margin-top:10px">
-        <div class="row"><div class="k">CPU</div><div class="v">${m.cpuPercent != null ? esc(m.cpuPercent) + '%' : '—'}</div></div>
-        <div class="row"><div class="k">内存使用</div><div class="v">${m.memoryPercent != null ? esc(m.memoryPercent) + '%' : '—'}</div></div>
-        <div class="row"><div class="k">可用内存</div><div class="v">${fmtBytes(m.memoryAvailableBytes)}</div></div>
-        <div class="row"><div class="k">Agent 占用</div><div class="v">${fmtBytes(m.agentMemoryBytes)}</div></div>
-      </div></div>` : ''}
-    <div class="card"><b>磁盘</b>${tableHtml([
-      { l: '盘符', k: 'driveName' }, { l: '文件系统', k: 'filesystem' },
-      { l: '总容量', num: true, render: r => fmtBytes(r.totalBytes) }, { l: '可用', num: true, render: r => fmtBytes(r.freeBytes) },
-      { l: '源盘', render: r => r.isSourceVolume ? '是' : '否' }, { l: '采样时间', render: r => fmtDT(r.sampledAt) }
-    ], d.disks, { empty: emptyState('first', { title: '暂无磁盘信息', sub: '客户端上报指标后自动填充' }) })}</div>
-    <div class="card"><b>关键服务监控</b>${tableHtml([
-      { l: '服务', render: r => `${esc(r.displayName)}<span class="sub mono">${esc(r.serviceName)}</span>` },
-      { l: '期望状态', k: 'expectedState' }, { l: '实际状态', render: r => r.actualState === 'running' ? status('result', 'success') : r.actualState === 'stopped' ? status('result', 'failure') : esc(r.actualState || '—') },
-      { l: '最近采样', render: r => relTime(r.lastSampledAt) }, { l: '异常告警', render: r => r.alertOnMismatch ? '是' : '否' }, { l: '启用', render: r => r.enabled ? '是' : '否' }
-    ], d.monitoredServices, { empty: emptyState('first', { title: '未配置关键服务', sub: '在客户端配置中登记需要监控的 Windows 服务' }) })}</div>`;
-  } catch (e) { $('#view').innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`; }
-}
-
 export async function vClientDetail(id) {
-  clearTimeout(App.timer);
-  $('#app').innerHTML = shell('clients', '客户端详情', loading());
-  try {
-    const [detail, history] = await Promise.all([
-      api(`/api/v1/admin/clients/${id}`),
-      api(`/api/v1/admin/clients/${id}/metrics?hours=24&limit=1440`).catch(() => ({ points: [] }))
-    ]);
-    $('#view').innerHTML = renderClientRuntimeDetail(detail, history);
-    // 同列表：正在干活时才轮询，让"上传中"和跟着它变灰的按钮自己走完。
-    if (detail.runtimeState && detail.runtimeState !== 'idle')
-      schedulePoll('clients', () => {
-        // 详情页的路由是 #/clients/<id>，schedulePoll 只比对第一段，
-        // 这里再确认一次是不是还停在同一台机器上。
-        if (location.hash === '#/clients/' + id) vClientDetail(id);
-      }, 10000);
-  } catch (e) {
-    $('#app').innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
-  }
+  const route = '#/clients/' + id;
+  if (location.hash !== route) return;
+  // 服务配置变更后复用已挂载的详情，保留滚动位置与焦点。
+  const existing = $('#view');
+  if (existing?.dataset.clientId === id && isCurrent(existing)) return existing.refresh();
+  const fromTransfers = App.state.transfers?.destination === route;
+  if (fromTransfers) App.state.transfers.destination = null;
+  const back = fromTransfers ? '<a href="#/transfers">← 返回传输</a>' : '<a href="#/clients">← 返回客户端列表</a>';
+  // 详情和列表共用路由前缀，但返回位置分别保存。
+  const detailState = App.state.clientDetail?.id === id ? App.state.clientDetail : (App.state.clientDetail = { id });
+  const view = mountDuty('clients', '客户端详情', `<div>
+    <div class="runtime-head">${back}<div class="duty-tools"><span id="clientTime"></span>
+      <button data-refresh>刷新页面</button></div></div><div id="clientDetail" tabindex="-1" data-results>${loading()}</div>
+    </div>`, detailState);
+  if (!view) return;
+  view.dataset.clientId = id;
+  view.dataset.preserveActionFocus = '';
+  const wrap = view.querySelector('#clientDetail');
+  const time = view.querySelector('#clientTime');
+  await pollDuty(view, () => view.busy ? 10000 : 60000, async current => {
+    try {
+      const [detail, history] = await Promise.all([
+        read(`clients/${id}`),
+        read(`clients/${id}/metrics?hours=24&limit=1440`).catch(e => ({ error: failure(e) }))
+      ]);
+      if (!current() || location.hash !== route) return;
+      if (!detail?.id || detail.id !== id || !detail.status) throw Error();
+      view.busy = detail.runtimeState && detail.runtimeState !== 'idle';
+      const open = wrap.querySelector('.runtime-technical')?.open;
+      const html = renderClientRuntimeDetail(detail, history?.clientId === id ? history : { error: history?.error });
+      time.textContent = '详情获取于 ' + fmtDT(new Date());
+      repaint(view, () => {
+        wrap.parentElement.classList.add('runtime-shell');
+        wrap.innerHTML = html;
+        if (open) wrap.querySelector('.runtime-technical').open = true;
+      });
+    } catch (e) {
+      if (!current() || location.hash !== route) return;
+      time.textContent = '';
+      repaint(view, () => {
+        wrap.innerHTML = `<div class="duty-empty" role="alert">客户端详情${failure(e)}，请刷新重试</div>`;
+      });
+    }
+  });
 }
-
-ACTIONS['clients:refreshDetail'] = async id => vClientDetail(id);
 
 /* ── 关键 Windows 服务监控 ──
    这块配置此前完全没有入口：表在、Agent 会探测、界面有展示，就是没人能往里写。

@@ -87,12 +87,15 @@ public class TaskMatrixRowDto
 /// <summary>仓库容量快照</summary>
 public class RepositoryCapacityDto
 {
-    /// <summary>数据库中已入库备份数据量</summary>
+    /// <summary>全部可用版本的逻辑字节合计，可能跨卷，不等于磁盘占用。</summary>
     public long RepositoryBytes { get; set; }
 
     public long DiskFreeBytes { get; set; }
 
     public long DiskTotalBytes { get; set; }
+
+    /// <summary>当前仓库卷的采集时间（UTC）。未测得时为空，DiskTotalBytes 为 0。</summary>
+    public DateTime? MeasuredAt { get; set; }
 
     public DateTime? EstimatedFullAt { get; set; }
 }

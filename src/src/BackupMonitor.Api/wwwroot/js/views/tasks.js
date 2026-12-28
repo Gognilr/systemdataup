@@ -5,97 +5,150 @@ import {
   $, esc, L, optsOf, status, fmtBytes, fmtDT, absTime, prettyJson,
   tableHtml, pagerHtml, skeleton, emptyState, hasFilter, batchBarHtml,
   toast, errToast, confirmModal, formModal, openDrawer, openModal, closeModal, clientLabel, clientName,
-  describeCron, searchPickerHtml, initSearchPicker
+  actMenu, actBtn, describeCron, searchPickerHtml, initSearchPicker
 } from '../ui.js';
-import { shell, loading, syncInFlightButtons } from '../app.js';
+import { loading, syncInFlightButtons } from '../app.js';
 import { runDirectoryWizard } from './recognizer-wizard.js';
 // C11：业务单元清单抽成共享模块，任务详情与执行详情同样要用它。
 import {
-  passedCandidatesOf, unitQueueHtml, progressOf
+  passedCandidatesOf, unitQueueHtml, unitStateText, progressOf
 } from './unit-roster.js';
+
+import { can, mountDuty, repaint, pollDuty, failure, position, resume } from '../duty.js';
+import { opening, readTask, mapLimited, confirmScope } from './schedule-scope.js';
+
+function taskActions(r) {
+  const btn = (action, label, cls) => actBtn({ id: r.id, view: 'tasks', action, label, cls });
+  return `<div class="duty-actions">${btn('detail', '详情')}
+    ${can('tasks.precheck') ? btn('backup-now', '立即备份', 'primary') : ''}
+    ${can('tasks.manage') ? btn('edit', '编辑') + actMenu([
+      btn('test-recognition', '看看备份什么'),
+      r.taskMode === 'paused' ? btn('resume', '恢复') : btn('pause', '暂停'),
+      btn('del', '删除', 'danger')
+    ], r.name + ' · 更多操作') : ''}</div>`;
+}
 
 export async function vTasks() {
   App.state.tasks = App.state.tasks || { page: 1, pageSize: 20, mode: '', totalCount: 0, selected: [] , sortKey: 'createdAt', sortDesc: true, forceFullHash: false };
   const st = App.state.tasks;
-  $('#app').innerHTML = shell('tasks', '备份任务', `
-    <div class="toolbar">
-      <select id="f_mode"><option value="">全部模式</option>${optsOf(L.task_mode).map(o => `<option value="${o.v}" ${st.mode === o.v ? 'selected' : ''}>${o.t}</option>`).join('')}</select>
-      <button class="primary" data-ui-action="loader" data-loader="tasks">查询</button>
+  App.batchActs.tasks = taskBatches.filter(a => can(a.permission));
+  const view = mountDuty('tasks', '备份任务', `
+    <section class="duty-head" data-preserve-action-focus>
+      <div class="duty-title"><h1>备份任务</h1><a href="#/plans">备份计划 →</a></div>
+      <div class="duty-tools">
+      <select id="f_mode" aria-label="任务模式"><option value="">全部模式</option>${optsOf(L.task_mode).map(o => `<option value="${o.v}" ${st.mode === o.v ? 'selected' : ''}>${o.t}</option>`).join('')}</select>
+      <button data-refresh>查询 / 刷新</button>
       <label class="sub" style="display:inline-flex;align-items:center;gap:4px" title="不比对快速指纹，把每个文件整读一遍重算 SHA-256。备份没变化时会慢很多，平时不需要勾。">
-        <input type="checkbox" id="f_force_full_hash" ${st.forceFullHash ? 'checked' : ''}>强制完整校验
+        <input type="checkbox" id="f_force_full_hash" ${st.forceFullHash ? 'checked' : ''}>单项强制完整校验
       </label>
-      <div class="spacer"></div>
-      <button class="primary" data-ui-action="act" data-view="tasks" data-action="create">＋ 新建任务</button>
-    </div>
+      ${can('tasks.manage') ? '<button class="primary" data-ui-action="act" data-view="tasks" data-action="create">＋ 新建任务</button>' : ''}
+      </div>
+    </section>
     <div id="bb-tasks">${batchBarHtml('tasks')}</div>
-    <div id="vwrap">${loading()}</div>`);
+    <div id="vwrap" data-preserve-action-focus>${loading()}</div>`);
+  if (!view) return;
+  view.addEventListener('click', e => {
+    const menu = e.target.closest('.act-menu-pop')?.closest('details');
+    if (!menu) return;
+    menu.open = false;
+    menu.querySelector('summary').focus({ preventScroll: true });
+  });
+  view.addEventListener('toggle', e => {
+    const menu = e.target;
+    if (!menu.matches('.act-menu[open]')) return;
+    const rect = menu.getBoundingClientRect(), bounds = view.getBoundingClientRect();
+    menu.toggleAttribute('data-above', bounds.bottom - rect.bottom < menu.querySelector('.act-menu-pop').offsetHeight + 8);
+  }, true);
+  view.addEventListener('keydown', e => {
+    const menu = e.target.closest('.act-menu[open]');
+    if (menu && e.key === 'Escape') {
+      e.stopPropagation();
+      menu.open = false;
+      menu.querySelector('summary').focus();
+    }
+  });
   $('#f_mode').onchange = () => { st.mode = $('#f_mode').value; st.page = 1; LOADERS.tasks(); };
   // 「强制完整校验」是这一页的一个开关，不是每行一个勾选框——它极少被用到，
   // 给每个任务都摆一个只会把操作列挤满。勾上之后这一页的「立即备份」都走完整校验。
   $('#f_force_full_hash').onchange = e => { st.forceFullHash = e.target.checked; };
-  await LOADERS.tasks();
+  LOADERS.tasks = () => view.refresh();
+  await pollDuty(view, 60000, current => loadTasks(view, st, current));
 }
 
-LOADERS.tasks = async function () {
-  const st = App.state.tasks;
-  const wrap = $('#vwrap'); if (!wrap) return;
+async function loadTasks(view, st, current) {
+  const wrap = view.querySelector('#vwrap');
   try {
     const q = new URLSearchParams({ page: st.page, pageSize: st.pageSize });
     if (st.sortKey) { q.set('sortBy', st.sortKey); q.set('sortDescending', String(st.sortDesc !== false)); }
     if (st.mode) q.set('taskMode', st.mode);
     const data = await api('/api/v1/admin/backup-tasks?' + q);
+    if (!current()) return;
+    view.querySelector('#f_mode').value = st.mode;
     st.totalCount = data.totalCount;
+    st.rows = data.items;
     const empty = !hasFilter(st, ['mode'])
-      ? emptyState('first', { glyph: '⧉', title: '还没有备份任务', sub: '创建任务后，Agent 将按计划扫描并采集备份产物', actHtml: '<button class="primary" data-ui-action="act" data-view="tasks" data-action="create">＋ 新建任务</button>' })
+      ? emptyState('first', { glyph: '⧉', title: '还没有备份任务', sub: '创建任务后，Agent 将按计划扫描并采集备份产物', actHtml: can('tasks.manage') && '<button class="primary" data-ui-action="act" data-view="tasks" data-action="create">＋ 新建任务</button>' })
       : emptyState('filter', { key: 'tasks', title: `没有匹配「${L.task_mode[st.mode] || ''}」的任务` });
-    wrap.innerHTML = tableHtml([
-      { l: '任务名', k: 'name', sort: true, render: r => `<b>${esc(r.name)}</b><span class="sub">${esc(r.applicationName)}</span>` },
+    const html = tableHtml([
+      { l: '任务名', k: 'name', sort: true, render: r => `<b>${esc(r.name)}</b><span class="sub">${esc(r.applicationName)} · ${esc(L.importance[r.importanceLevel] || r.importanceLevel)}</span>` },
       { l: '客户端', k: 'clientHostname', render: r => `${esc(clientName({ displayName: r.clientDisplayName, hostname: r.clientHostname }))}<span class="sub mono">${esc(r.clientHostname)}</span>` },
-      { l: '源路径', render: r => `<span class="mono" style="font-size:12px">${esc(r.sourcePath)}</span>` },
-      { l: '识别器', render: r => esc(L.recognizer[r.recognizerType] || r.recognizerType) },
-      { l: '模式', k: 'taskMode', sort: true, render: r => status('task_mode', r.taskMode) },
-      { l: '启用', k: 'enabled', sort: true, render: r => r.enabled ? '是' : '否' },
-      { l: '重要级', render: r => esc(L.importance[r.importanceLevel] || r.importanceLevel) },
-      { l: '上次检查结果', render: r => r.lastPrecheckStatus ? status('precheck', r.lastPrecheckStatus) : '—' },
-      // 「最近成功」是判断这个任务还正不正常的主要依据，要能直接跟计划时刻对上（R19）。
-      { l: '最近成功', k: 'lastSuccessAt', sort: true, render: r => absTime(r.lastSuccessAt) },
-      { l: '操作', render: r => {
-        const b = [`<button class="small" data-ui-action="act" data-view="tasks" data-action="detail" data-id="${esc(r.id)}">详情</button>`,
-          `<button class="small" data-ui-action="act" data-view="tasks" data-action="edit" data-id="${esc(r.id)}">编辑</button>`];
-        b.push(r.taskMode === 'paused'
-          ? `<button class="small primary" data-ui-action="act" data-view="tasks" data-action="resume" data-id="${esc(r.id)}">恢复</button>`
-          : `<button class="small" data-ui-action="act" data-view="tasks" data-action="pause" data-id="${esc(r.id)}">暂停</button>`);
-        b.push(`<button class="small" data-ui-action="act" data-view="tasks" data-action="test-recognition" data-id="${esc(r.id)}">看看备份什么</button>`);
-        b.push(`<button class="small primary" data-ui-action="act" data-view="tasks" data-action="backup-now" data-id="${esc(r.id)}">立即备份</button>`);
-        b.push(`<button class="small danger" data-ui-action="act" data-view="tasks" data-action="del" data-id="${esc(r.id)}">删除</button>`);
-        return b.join(' ');
-      } }
-    ], data.items, { empty, stateKey: 'tasks' }) + pagerHtml('tasks', st);
-    const bb = $('#bb-tasks');
-    if (bb) bb.outerHTML = `<div id="bb-tasks">${batchBarHtml('tasks')}</div>`;
-    // 表格是刚重画出来的，正在跑的「立即备份」得重新锁上（见 syncInFlightButtons）。
-    syncInFlightButtons(wrap);
-  } catch (e) { wrap.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`; }
-};
+      { l: '备份范围', render: r => `${esc(L.recognizer[r.recognizerType] || r.recognizerType)}<span class="sub mono">${esc(r.sourcePath)}</span>` },
+      { l: '启用', k: 'enabled', sort: true, render: r => r.enabled ? '启用' : '<span class="status status--mut pill">停用</span>' },
+      { l: '模式', k: 'taskMode', sort: true, render: r => r.taskMode === 'paused' ? status('task_mode', r.taskMode) : esc(L.task_mode[r.taskMode] || r.taskMode) },
+      { l: '最近预检', render: r => (r.lastPrecheckStatus ? status('precheck', r.lastPrecheckStatus) : '暂无记录')
+        + `<span class="sub">${r.lastScanAt ? absTime(r.lastScanAt) : '扫描时间未知'}</span>` },
+      { l: '最近入库', k: 'lastSuccessAt', sort: true, render: r => r.lastSuccessAt ? absTime(r.lastSuccessAt) : '暂无记录' },
+      { l: '操作', render: taskActions }
+    ], data.items, { empty, stateKey: 'tasks', rowKey: r => r.id });
+    repaint(view, () => {
+      const menuId = wrap.querySelector('.act-menu[open]')?.closest('tr').dataset.rowKey;
+      wrap.innerHTML = `<div class="duty-results" data-results tabindex="-1">预检和入库按单项更新，整批请核对详情中的业务单元。${pagerHtml('tasks', st)}</div>
+        <div class="schedule-table">${html}</div>`;
+      for (const summary of wrap.querySelectorAll('.act-menu summary'))
+        summary.dataset.focus = 'menu-' + summary.closest('tr').dataset.rowKey;
+      const menu = menuId && wrap.querySelector(`[data-row-key="${CSS.escape(menuId)}"] .act-menu`);
+      if (menu) menu.open = true;
+      syncInFlightButtons(wrap);
+      $('#bb-tasks').innerHTML = batchBarHtml('tasks');
+    });
+  } catch (e) {
+    if (current()) wrap.innerHTML = `<div class="duty-empty" role="alert">任务列表${failure(e)}，请刷新重试</div>`;
+  }
+}
 
 App.batchActs = App.batchActs || {};
-App.batchActs.tasks = [
-  // bulk：一次请求带上所有选中的任务，服务端建一次执行按并发度放行。
-  // 逐个下发的老写法等于十个任务同时开传，服务端暂存盘扛不住——那正是这一条要消灭的行为。
-  { t: '立即备份', bulk: true, fn: async ids => {
-    const r = await api('/api/v1/admin/backup-tasks/batch-precheck', {
-      method: 'POST',
-      // 不带 forceFullHash：批量走执行队列，队列项上没地方存指令参数。
-      // 「强制完整校验」是单个任务的逃生门，要用就一个一个点。
-      body: { taskIds: ids }
-    });
-    const skipped = r.skippedTasks ? `，${r.skippedTasks} 个跳过（停用/暂停/客户端不可用）` : '';
-    toast(`已排队 ${r.queuedTasks} 个任务，同时最多跑 ${r.maxConcurrent} 个${skipped}。进度在「传输中」页面。`, 'ok');
-    return true;
-  } },
-  { t: '暂停', fn: id => api(`/api/v1/admin/backup-tasks/${id}/pause`, { method: 'POST' }) },
-  { t: '恢复', fn: id => api(`/api/v1/admin/backup-tasks/${id}/resume`, { method: 'POST' }) }
-];
+let batching = false;
+const taskBatches = ['立即备份', '暂停', '恢复'].map((t, index) => ({
+  t, permission: index ? 'tasks.manage' : 'tasks.precheck',
+  async runSelection(ids) {
+    if (batching) return;
+    batching = true;
+    try {
+      const active = opening();
+      const current = () => active() && ids.join() === App.state.tasks.selected.join();
+      const tasks = await mapLimited(ids, readTask);
+      const eligible = await confirmScope('批量' + t, tasks, t, current,
+        index ? '只修改符合条件的任务。' : '按选择顺序排队，不使用强制完整校验。离线客户端可能等待或超时。');
+      if (!eligible) return;
+      if (!index) {
+        const r = await api('/api/v1/admin/backup-tasks/batch-precheck', { method: 'POST', body: { taskIds: ids } });
+        toast(`已排队 ${r.queuedTasks}，跳过 ${r.skippedTasks}，最多并发 ${r.maxConcurrent}。在运行记录核对结果。`, 'ok');
+      } else {
+        let done = 0;
+        for (const id of eligible) {
+          try {
+            await api(`/api/v1/admin/backup-tasks/${id}/${index === 1 ? 'pause' : 'resume'}`, { method: 'POST' });
+            done++;
+          } catch (e) { errToast(e); }
+        }
+        toast(`${t} ${done}，失败 ${eligible.length - done}，跳过 ${ids.length - eligible.length}`, done === eligible.length ? 'ok' : 'err');
+      }
+      App.state.tasks.selected = App.state.tasks.selected.filter(id => !ids.includes(id));
+      LOADERS.tasks();
+    } catch (e) { errToast(e); }
+    finally { batching = false; }
+  }
+}));
 
 /* ── §6.x 建任务模板选择 ──
    建任务真正难的不是字段多，而是「识别器类型」和那段 JSON 要求填表人先理解
@@ -428,6 +481,12 @@ async function taskFormFields(initial, template, prefill, client) {
       options: optsOf(L.recognizer), hint: '源路径下如何认出「一份备份」' },
     // 必需文件不进高级选项：它决定「这份备份算不算完整」，是识别规则里唯一
     // 每个使用者都该看见并有能力回答的问题。
+    { name: 'cfgDepth', label: '业务单元在第几层', type: 'number', value: cfg.depth,
+      hint: 'F:\\autobak\\ZT001 是第 1 层，F:\\autobak\\华东\\ZT001 是第 2 层。仅识别器为「子目录单元」时生效' },
+    { name: 'cfgUnitLayout', label: '单元内结构', type: 'select', value: cfg.unitLayout, options: unitLayoutOpts,
+      hint: '例如 ZT001\\20260825\\…。账套不都在同一层时选「自动认」——'
+            + '源目录下既有 ZT001，又有 ZT201-ZT216\\ZT201 这种套了一层的，就是这一种。'
+            + '仅识别器为「子目录单元」时生效' },
     { name: 'cfgRequired', label: '必需文件', type: 'textarea', rows: 3, value: cfg.required.join('\n'),
       placeholder: 'UFDATA.BAK\nUfErpAct.Lst',
       hint: '一行一个。每次备份必须包含这些文件，缺任何一个就判为不完整。留空表示不检查。支持 * 通配，大小写不敏感' },
@@ -440,10 +499,10 @@ async function taskFormFields(initial, template, prefill, client) {
     // 它此前摆在基本项里，默认值又是「需审批」，等于每建一个任务都要求使用者先理解一套
     // 他多半不需要的审批流程；而审批本身在管理端没有入口，选错了任务就静默不上传。
     { name: 'taskMode', label: '任务模式', type: 'select', value: taskModeValue,
-      options: optsOf(L.task_mode).filter(o => o.v !== 'paused'), advanced: true,
-      hint: pausedHint || '自动：扫到就传走存好（默认，不需要人管）；仅监控：只检查、发现问题告警，但不上传；需审批 / 手动：每一份都要人在这里点一次「立即备份」才会传' },
+      options: optsOf(L.task_mode).filter(o => o.v !== 'paused'),
+      hint: pausedHint || '自动模式在预检通过后由服务端安排上传。仅监控用于日常检查。手动和需审批模式可通过「立即备份」发起上传。' },
     { name: 'importanceLevel', label: '重要级', type: 'select', value: v.importanceLevel || 'normal', options: optsOf(L.importance), advanced: true },
-    { name: 'enabled', label: '状态', labelText: '启用该任务', type: 'checkbox', value: v.enabled !== false, advanced: true },
+    { name: 'enabled', label: '状态', labelText: '启用该任务', type: 'checkbox', value: v.enabled !== false },
     { name: 'notifyOnSuccess', label: '成功通知', labelText: '备份成功也发一条通知', type: 'checkbox', value: v.notifyOnSuccess === true, advanced: true,
       hint: '默认不发。只给真正要盯的任务打开——每个任务每天成功一次，开多了群里就全是「都挺好」，'
         + '真出事的那条反而会被一起划过去。发到哪些渠道由通知设置里各渠道的「另外排除这些类别」决定。' },
@@ -455,7 +514,7 @@ async function taskFormFields(initial, template, prefill, client) {
       ? { name: 'scanSchedule', type: 'static', label: '扫描计划',
           html: `<div class="dirpath">由备份计划「${esc(v.planName)}」驱动</div>`,
           hint: '要改执行时间，去「备份计划」页改那个计划；把任务移出计划后，这里的扫描计划会重新生效' }
-      : { name: 'scanSchedule', label: '扫描计划', type: 'cron', value: v.scanSchedule || '', advanced: true },
+      : { name: 'scanSchedule', label: '扫描计划', type: 'cron', value: v.scanSchedule || '' },
     // 时刻用选择器而不是让人敲 HH:mm：敲错的代价是保存被拒（还算好的），
     // 或者敲成一个合法但不是他要的时刻（22:0 到底是 22:00 还是 22:10）。
     { name: 'uploadWindowStart', label: '上传窗口开始', type: 'time', value: v.uploadWindowStart || '', advanced: true,
@@ -492,12 +551,6 @@ async function taskFormFields(initial, template, prefill, client) {
     { name: 'cfgExcludeDirs', label: '忽略哪些子目录', type: 'textarea', rows: 2, value: cfg.excludeDirs.join('\n'), advanced: true,
       placeholder: 'temp', hint: '一行一个，按目录名匹配（不是路径）' },
     { name: 'cfgRecursive', label: '子目录', labelText: '深入子目录查找文件', type: 'checkbox', value: cfg.recursive, advanced: true },
-    { name: 'cfgDepth', label: '业务单元在第几层', type: 'number', value: cfg.depth, advanced: true,
-      hint: 'F:\\autobak\\ZT001 是第 1 层，F:\\autobak\\华东\\ZT001 是第 2 层。仅识别器为「子目录单元」时生效' },
-    { name: 'cfgUnitLayout', label: '单元内结构', type: 'select', value: cfg.unitLayout, options: unitLayoutOpts, advanced: true,
-      hint: '例如 ZT001\\20260825\\…。账套不都在同一层时选「自动认」——'
-            + '源目录下既有 ZT001，又有 ZT201-ZT216\\ZT201 这种套了一层的，就是这一种。'
-            + '仅识别器为「子目录单元」时生效' },
     { name: 'cfgBatchRegex', label: '目录名筛选（正则）', type: 'text', value: cfg.batchRegex, advanced: true,
       placeholder: '^\\d{8}$', hint: '只处理名字匹配该正则的目录。留空表示不筛选' },
     { name: 'cfgPreview', type: 'static', label: '识别规则（自动生成，只读）',
@@ -523,7 +576,16 @@ function validateTaskForm(vals) {
 /* 预览必须拿到与保存时同一份底稿，否则界面上显示的 JSON 和真正落库的不是同一份——
    而「看到的」与「存下去的」分叉，正是这里要修的那类毛病本身。 */
 const taskFormOpts = baseConfig => ({
-  onMount: (ov, readValues) => mountConfigPreview(ov, readValues, baseConfig),
+  onMount: (ov, readValues) => {
+    const type = ov.querySelector('[name=recognizerType]');
+    const sync = () => {
+      for (const el of ov.querySelectorAll('[name=cfgDepth],[name=cfgUnitLayout]'))
+        el.closest('.frow').hidden = type.value !== 'subdirectory_units';
+    };
+    type.addEventListener('change', sync);
+    sync();
+    mountConfigPreview(ov, readValues, baseConfig);
+  },
   persistent: true,
   validate: validateTaskForm
 });
@@ -596,18 +658,24 @@ function numOrNull(v) {
 /* §6.3 任务详情抽屉（替换详情模态）；viaNav=true 表示从 #/tasks/{id} 直达 */
 export async function openTaskDrawer(id, viaNav = false) {
   try {
-    const d = await api(`/api/v1/admin/backup-tasks/${id}`);
+    if (viaNav && location.hash !== '#/tasks/' + id) return;
+    const current = opening(), view = $('#view'), pos = position(view);
+    const d = await readTask(id);
     // C11：最近一次预检的业务单元清单。这份名单原先只在「立即备份」的弹窗里出现，
     // 窗口一关就找不回来——而「18 个账套扫出来 14 个」在别的任何页面上
     // 都表现为「这个任务备份成功了」。取不到不该让详情页打不开。
-    const lastPrecheck = await api(`/api/v1/admin/backup-tasks/${id}/precheck/latest`).catch(() => null);
+    let note = '暂无预检记录';
+    if (!current()) return;
+    const lastPrecheck = await api(`/api/v1/admin/backup-tasks/${id}/precheck/latest`)
+      .catch(e => { note = '最近预检' + failure(e); });
+    if (!current()) return;
     const unitsHtml = unitQueueHtml(lastPrecheck, { live: false });
     openDrawer({
       title: `任务详情：${d.name}`,
       wide: true,
-      onClose: () => { if (location.hash === '#/tasks/' + id) history.replaceState(null, '', '#/tasks'); },
+      onClose: () => { view.detail = null; resume(view, pos); if (location.hash === '#/tasks/' + id) history.replaceState(null, '', '#/tasks'); },
       bodyHtml: `
-    <div style="margin-bottom:var(--s-3)">
+    <div data-preserve-action-focus style="margin-bottom:var(--s-3)">
       <button class="small primary" data-ui-action="act" data-view="tasks" data-action="backup-now" data-id="${esc(id)}">立即备份</button>
       <button class="small" data-ui-action="act" data-view="tasks" data-action="edit" data-id="${esc(id)}">编辑任务</button>
       <button class="small" data-ui-action="act" data-view="tasks" data-action="test-recognition" data-id="${esc(id)}">看看会备份哪些文件</button>
@@ -617,6 +685,12 @@ export async function openTaskDrawer(id, viaNav = false) {
       <div class="row"><div class="k">客户端</div><div class="v">${esc(clientName({ displayName: d.clientDisplayName, hostname: d.clientHostname }))}<span class="sub mono">${esc(d.clientHostname)}</span></div></div>
       <div class="row"><div class="k">应用</div><div class="v">${esc(d.applicationName)}</div></div>
       <div class="row"><div class="k">源路径</div><div class="v mono">${esc(d.sourcePath)}</div></div>
+    </div>
+    <h3>业务单元 · 最近预检</h3>
+    <p class="hint">${lastPrecheck ? fmtDT(lastPrecheck.completedAt || lastPrecheck.createdAt) + ' · 指令快照，入库请核对备份集' : note}</p>
+    ${unitsHtml || (lastPrecheck ? '未回报单元明细' : '')}
+    <h3>任务配置</h3>
+    <div class="kv">
       <div class="row"><div class="k">识别器</div><div class="v">${esc(L.recognizer[d.recognizerType] || d.recognizerType)}</div></div>
       <div class="row"><div class="k">模式</div><div class="v">${status('task_mode', d.taskMode)}</div></div>
       <div class="row"><div class="k">启用</div><div class="v">${d.enabled ? '是' : '否'}</div></div>
@@ -634,14 +708,19 @@ export async function openTaskDrawer(id, viaNav = false) {
       <div class="row"><div class="k">保留策略</div><div class="v">${d.retentionPolicyName
         ? esc(d.retentionPolicyName)
         : '跟随默认<span class="sub">按保留策略页当前设为默认的那份清理，换默认策略这个任务会一起变</span>'}</div></div>
-      <div class="row"><div class="k">最近扫描 / 成功</div><div class="v">${fmtDT(d.lastScanAt)} / ${fmtDT(d.lastSuccessAt)}</div></div>
+      <div class="row"><div class="k">最近扫描 / 单项入库</div><div class="v">${fmtDT(d.lastScanAt)} / ${fmtDT(d.lastSuccessAt)}</div></div>
       <div class="row"><div class="k">配置版本</div><div class="v">${esc(d.configVersion)}<span class="sub">每改一次任务配置加一，客户端据此判断要不要重新拉取</span></div></div>
     </div>
-    ${unitsHtml ? `<h3>业务单元（最近一次检查）</h3>${unitsHtml}` : ''}
+
     <h3>识别规则</h3>${describeRecognizerConfig(d.recognizerConfig)}
     <details class="fadv"><summary>原始配置（JSON）</summary><pre class="json">${esc(prettyJson(d.recognizerConfig))}</pre></details>
     ${d.alertConfig ? `<h3>告警配置</h3><pre class="json">${esc(prettyJson(d.alertConfig))}</pre>` : ''}`
     });
+    const drawer = [...document.querySelectorAll('.drawer')].at(-1);
+    syncInFlightButtons(drawer);
+    view.detail = { drawer };
+    if (!can('tasks.manage')) drawer.querySelectorAll('[data-action="edit"],[data-action="test-recognition"]').forEach(b => b.remove());
+    if (!can('tasks.precheck')) drawer.querySelector('[data-action="backup-now"]').remove();
     if (!viaNav) history.replaceState(null, '', '#/tasks/' + id);
   } catch (e) { errToast(e); }
 }
@@ -663,31 +742,35 @@ const forceFullHashQuery = () => (App.state.tasks && App.state.tasks.forceFullHa
    这里把两步合成一步：扫描 → （非自动模式再补一刀）下发上传，全程把进度显示出来。
    使用者不需要知道「预检」「候选备份集」这些词。 */
 async function runBackupNow(taskId) {
+  const current = opening();
+  const hashQuery = forceFullHashQuery();
   let detail;
   try {
-    detail = await api(`/api/v1/admin/backup-tasks/${taskId}`);
+    detail = await readTask(taskId);
+    if (!await confirmScope('立即备份', [detail], '单项', current,
+      (hashQuery ? '强制完整校验。' : '') + '先下发预检，通过后尝试上传。离线或忙碌可能无法执行。')) return;
   } catch (e) { errToast(e); return; }
 
   let dispatched;
   try {
-    dispatched = await api(`/api/v1/admin/backup-tasks/${taskId}/precheck${forceFullHashQuery()}`, { method: 'POST' });
+    dispatched = await api(`/api/v1/admin/backup-tasks/${taskId}/precheck${hashQuery}`, { method: 'POST' });
   } catch (e) { errToast(e); return; }
 
   // already_running：服务端幂等键命中了一条还在跑的预检，返回的是那一条而不是新的。
   // 这里必须如实说，否则人会以为自己刚点的没生效，转头去点第三次。
   // 开场就说清「扫描阶段传输中是空的」。不说的话，人扫到一半去那一页看不到东西，
   // 只能得出「没发起成功」这一个结论——而实际上客户端正在读几十 GB。
-  const opening = dispatched.status === 'already_running'
+  const initial = dispatched.status === 'already_running'
     ? '<div class="hint">这个任务已经有一次备份在进行，正在等它的结果…</div>'
-    : '<div class="hint">已通知客户端，等待它开始扫描…</div>'
+    : '<div class="hint">预检指令已下发，等待客户端执行…</div>'
       + '<div class="hint">扫描要把备份文件整读一遍算校验和，大备份会花不少时间；'
       + '这个阶段「传输中」页面还是空的，等扫完才会出现上传。</div>';
   // persistent：扫描要跑几分钟，点空白处误关一次的代价是「以为没发起，再点一次」。
   // 关闭仍有「关闭」按钮与 Esc 两条明路。
-  const ov = openModal(`立即备份：${detail.name}`, opening, { persistent: true });
+  const ov = current() ? openModal(`立即备份：${detail.name}`, initial, { persistent: true }) : null;
   // 认准**这一个**遮罩，而不是 '#overlay'：这次等待会一直跑到备份有结论为止，
   // 中途人完全可能打开别的弹窗——按 id 取的话，这里的进度会写进人家的窗口里去。
-  const body = () => (ov.isConnected ? ov.querySelector('.mbody') : null);
+  const body = () => (ov?.isConnected ? ov.querySelector('.mbody') : null);
   const say = html => { const el = body(); if (el) el.innerHTML = html; };
 
   // 等待窗口 2 小时，而不是原先的 5 分钟：18 个账套的 U8 备份盘一轮要把几十 GB
@@ -698,14 +781,14 @@ async function runBackupNow(taskId) {
   const cmd = await pollCommand(dispatched.commandId, 7200000, body,
     c => say(`<div class="hint">${backupProgressText(c, already)}</div>${unitQueueHtml(c)}`),
     { background: true });
-  if (cmd === null) return;                       // 连续取不到指令状态，放弃等待
+  if (cmd === null) { say('暂时无法获取指令结果，请稍后查看任务详情。'); return; }
   if (cmd === 'timeout') {
     say('<div class="hint">扫描仍在进行。大备份读一遍要花些时间，可以关掉这里，稍后回来看这个任务的「上次检查结果」。</div>');
     return;
   }
   if (cmd.status !== 'succeeded') {
     const outcome = describeBackupOutcome(cmd);
-    say(`<div class="hint">${esc(outcome)}</div>`);
+    say(`<div class="hint">${esc(outcome)}</div>${unitQueueHtml(cmd, { live: false })}`);
     // 窗口早就被关掉时，这句话没有任何地方可以显示——补一条 toast，
     // 否则人只知道按钮解锁了，不知道这次备份到底成没成。
     if (!body()) toast(`${detail.name}：${outcome}`, 'err');
@@ -717,74 +800,51 @@ async function runBackupNow(taskId) {
   // 每一个都是独立的一份备份、独立的一个候选。只认第一个的那一版里，
   // 其余账套扫过就扔了——人看到「已开始上传」，实际只传了 1/18。
   const passed = passedCandidatesOf(cmd.resultPayload);
+  const uploads = new Map();
+  const report = message => {
+    const html = unitQueueHtml(cmd, { live: false, uploads })
+      || (passed.length === 1 ? `<div class="hint">${esc(unitStateText({ status: 'passed', uploadState: uploads.get(passed[0].candidateBackupSetId)?.state }))}</div>` : '');
+    say(`<p>${esc(message)}</p>${html}<p class="hint">在「传输中」核对上传进度，在「备份集」核对入库结果。</p>`);
+  };
   if (!passed.length) {
-    say('<div class="hint">扫描完成，但这次没有发现需要备份的新文件。</div>');
-    if (!body()) toast(`${detail.name}：没有发现需要备份的新文件`, 'ok');
-    LOADERS.tasks();
-    return;
+    report('未取得可上传的候选，请核对预检结果。');
+  } else if (detail.taskMode === 'automatic') {
+    report(`${passed.length} 项预检通过，上传状态以各项回报为准。`);
+  } else if (!can('tasks.upload')) {
+    report('预检已结束。当前账号无下发上传权限。');
+  } else {
+    // 串行处理，每次强制只针对当前受阻候选，不能重发已经受理的前项。
+    for (const c of passed) uploads.set(c.candidateBackupSetId, { state: 'pending' });
+    for (const c of passed) {
+      const id = c.candidateBackupSetId;
+      const send = async force => {
+        const result = await dispatchUpload(taskId, id, force);
+        uploads.set(id, { state: result.status });
+      };
+      try { await send(false); }
+      catch (e) {
+        uploads.set(id, { state: 'failed', message: e.message });
+        if (!body() || !['CLIENT_BUSY', 'OUT_OF_UPLOAD_WINDOW'].includes(e.code)) break;
+        const question = e.code === 'CLIENT_BUSY' ? '客户端忙碌' : '不在上传窗口内';
+        const force = await new Promise(resolve => {
+          report(`${question}，是否强制下发当前项（${c.businessUnit || id}）？取消将停止后续下发。`);
+          const el = body();
+          el.insertAdjacentHTML('beforeend', '<button data-stop>取消</button> <button data-force>强制下发当前项</button>');
+          ov.addEventListener('bm:dismiss', () => resolve(false), { once: true });
+          el.querySelector('[data-stop]').onclick = () => resolve(false);
+          el.querySelector('[data-force]').onclick = () => resolve(true);
+          el.querySelector('[data-stop]').focus();
+        });
+        if (!force) { uploads.set(id, { state: 'cancelled' }); break; }
+        report('正在下发当前项…');
+        try { await send(true); }
+        catch (error) { uploads.set(id, { state: 'failed', message: error.message }); break; }
+      }
+    }
+    const sent = [...uploads.values()].filter(r => r.state === 'accepted').length;
+    report(`预检通过 ${passed.length} 项，本次新下发上传 ${sent} 项。`);
   }
-  const many = passed.length > 1 ? `${passed.length} 个备份集：` : '';
-
-  // 自动模式：服务端在收到每一个单元的预检结果时就把它的上传指令发出去了，这里不重复发，
-  // 但要如实说清到底发出去几个。服务端把每个候选的下发结果写在指令结果里
-  // （dispatched / queued / already_running / ...）——原先这里不看它，
-  // 无论如何都说一句「已开始上传」，于是「一条都没发出去」也长这个样子。
-  if (detail.taskMode === 'automatic') {
-    const started = passed.filter(c => c.uploadState === 'dispatched' || c.uploadState === 'queued');
-    const queued = passed.filter(c => c.uploadState === 'queued').length;
-    if (!started.length) {
-      const why = passed[0].uploadState === 'already_running'
-        ? '上一次的上传还没结束，这次不重复发；进度在「传输中」页面。'
-        : passed[0].uploadState === 'already_done'
-          ? '这份备份先前已经传完入库了，没有需要重传的内容。'
-          : '服务端没有下发上传，请看这个任务的告警。';
-      say(`<div class="hint">扫描通过（${many}${passed.length} 个），但这次没有新的上传：${esc(why)}</div>`);
-      if (!body()) toast(`${detail.name}：扫描通过，但这次没有新的上传`, 'err');
-      LOADERS.tasks();
-      return;
-    }
-    const queuedNote = queued ? `（其中 ${queued} 个在排队等名额）` : '';
-    say(`<div class="hint">扫描通过，已开始上传 ${started.length} 个备份集${queuedNote}。进度在「传输中」页面。</div>`);
-    toast('已开始备份', 'ok');
-    LOADERS.tasks();
-    return;
-  }
-
-  try {
-    await dispatchUploads(taskId, passed, false);
-    say(`<div class="hint">已开始上传 ${many}${passed.length} 个。进度在「传输中」页面。</div>`);
-    toast('已开始备份', 'ok');
-  } catch (e) {
-    // 上传窗口和「客户端正忙」是配置意图，不是故障：问一句再强制，而不是默默绕过，
-    // 也不是甩一句错误码让人自己去猜该怎么办。
-    const askable = e.code === 'OUT_OF_UPLOAD_WINDOW' || e.code === 'CLIENT_BUSY';
-    if (!askable) {
-      say(`<div class="hint">扫描通过，但下发上传失败：${esc(e.message)}</div>`);
-      if (!body()) toast(`${detail.name}：扫描通过，但下发上传失败——${e.message}`, 'err');
-      return;
-    }
-
-    // 窗口早被关掉了：这时候突然弹一个确认框，对使用者是凭空冒出来的东西——
-    // 他多半已经在看别的页面，也想不起来这是哪个任务的哪一步。改成如实报一句，
-    // 扫描结果留着，他回到这个任务再点一次就能接着传。
-    if (!body()) {
-      toast(`${detail.name}：${e.code === 'CLIENT_BUSY' ? '客户端还有别的上传在进行' : '当前不在上传窗口内'}，这次没有传；扫描结果留着，需要的话再点一次「立即备份」`, 'err');
-      return;
-    }
-
-    const question = e.code === 'CLIENT_BUSY'
-      ? '这台客户端还有别的上传在进行。仍然现在就传吗？'
-      : '当前不在这个任务配置的上传窗口内。仍然现在就传吗？';
-    if (!await confirmModal(question)) { say('<div class="hint">已取消，扫描结果保留着，之后可以再传。</div>'); return; }
-    try {
-      await dispatchUploads(taskId, passed, true);
-      say(`<div class="hint">已开始上传 ${many}${passed.length} 个。进度在「传输中」页面。</div>`);
-      toast('已开始备份', 'ok');
-    } catch (e2) {
-      say(`<div class="hint">下发上传失败：${esc(e2.message)}</div>`);
-      if (!body()) toast(`${detail.name}：下发上传失败——${e2.message}`, 'err');
-    }
-  }
+  if (!body()) toast(`${detail.name}：预检结束，请核对各单元和入库结果`);
   LOADERS.tasks();
 }
 
@@ -806,19 +866,6 @@ function describeBackupOutcome(cmd) {
 
 const dispatchUpload = (taskId, candidateBackupSetId, force) =>
   api(`/api/v1/admin/backup-tasks/${taskId}/upload`, { method: 'POST', body: { candidateBackupSetId, force } });
-
-/* 逐个下发，串行而不是 Promise.all：并发发过去只会撞上「客户端已有活动上传」，
-   把一次本来能全部排上队的备份变成一串 409。第一个失败就抛出去，
-   由调用方走「问一句再强制」那条路——它问的是同一个问题。 */
-async function dispatchUploads(taskId, candidates, force) {
-  for (const c of candidates)
-    await dispatchUpload(taskId, c.candidateBackupSetId, force);
-}
-
-
-
-
-
 
 /* 轮询一条指令直到有结论。
    返回指令对象 / 'timeout' / null（放弃等待）。
@@ -851,7 +898,7 @@ async function pollCommand(commandId, timeoutMs, body, onProgress, opts = {}) {
     }
 
     if (cmd.status === 'succeeded' || cmd.status === 'failed') return cmd;
-    if (cmd.status === 'cancelled' || cmd.status === 'expired') return cmd;
+    if (['cancelled', 'expired', 'rejected'].includes(cmd.status)) return cmd;
     onProgress(cmd);
   }
   return 'timeout';
@@ -875,6 +922,7 @@ function backupProgressText(cmd, already) {
    这是整个建任务流程里唯一的即时反馈。没有它，源路径写错、识别规则不匹配这类问题
    要等到某天真正需要恢复数据时才会暴露——那时已经太晚了。 */
 async function runRecognitionTest(taskId) {
+  const current = opening();
   let dispatched;
   try {
     dispatched = await api(`/api/v1/admin/backup-tasks/${taskId}/test-recognition`, { method: 'POST' });
@@ -886,8 +934,9 @@ async function runRecognitionTest(taskId) {
   const waiting = queued
     ? '这个任务已经有一次识别测试在执行，正在等它的结果…'
     : '已下发指令，等待客户端执行…';
-  openRecognitionModal(taskId, `<div class="hint">${waiting}</div>`);
-  const body = () => document.querySelector('#overlay .mbody');
+  if (!current()) return;
+  const ov = openRecognitionModal(taskId, `<div class="hint">${waiting}</div>`);
+  const body = () => ov.isConnected ? ov.querySelector('.mbody') : null;
 
   const cmd = await pollCommand(dispatched.operationId, 60000, body, c => {
     if (body()) body().innerHTML = `<div class="hint">${waiting}（当前状态：${esc(c.status)}）</div>`;
@@ -928,12 +977,12 @@ function openRecognitionModal(taskId, bodyHtml) {
     }
 
     const btn = ev.target.closest('[data-act="apply-required"]');
-    if (!btn) return;
+    if (!btn || !can('tasks.manage')) return;
     const picked = [...ov.querySelectorAll('[data-required]:checked')].map(x => x.dataset.required);
     if (!picked.length) { toast('先勾选至少一个文件', 'err'); return; }
     btn.disabled = true;
     try {
-      await applyRequiredFiles(taskId, picked);
+      if (!await applyRequiredFiles(taskId, picked)) return;
       toast(`已把 ${picked.length} 个文件设为必需文件`, 'ok');
       btn.textContent = '已保存';
       LOADERS.tasks();
@@ -946,11 +995,13 @@ function openRecognitionModal(taskId, bodyHtml) {
    等待窗口只有一分钟，而扫描慢、客户端在忙、人自己把窗口关了都很常见——
    没有这个入口，那次已经跑完并躺在服务端的结果就只能靠再测一遍才能看到。 */
 async function showLastRecognitionTest(taskId) {
+  const current = opening();
   let cmd;
   try {
     cmd = await api(`/api/v1/admin/backup-tasks/${taskId}/test-recognition/latest`);
   } catch (e) { errToast(e); return; }
 
+  if (!current()) return;
   if (!cmd) {
     openRecognitionModal(taskId, '<div class="hint">这个任务还没有做过识别测试。点「看看会备份哪些文件」测一次。</div>');
     return;
@@ -970,8 +1021,8 @@ async function showLastRecognitionTest(taskId) {
   }
 
   // pending / claimed / running：还在跑，把它当成一次新的等待接着等下去。
-  openRecognitionModal(taskId, `<div class="hint">上一次测试还在执行（当前状态：${esc(cmd.status)}），继续等它的结果…</div>`);
-  const body = () => document.querySelector('#overlay .mbody');
+  const ov = openRecognitionModal(taskId, `<div class="hint">上一次测试还在执行（当前状态：${esc(cmd.status)}），继续等它的结果…</div>`);
+  const body = () => ov.isConnected ? ov.querySelector('.mbody') : null;
   const done = await pollCommand(cmd.commandId, 60000, body, c => {
     if (body()) body().innerHTML = `<div class="hint">上一次测试还在执行（当前状态：${esc(c.status)}），继续等它的结果…</div>`;
   });
@@ -1011,7 +1062,7 @@ function renderRecognitionResult(cmd) {
           : ''}
       </div>`;
     }).join('')
-    + requiredPickerFromResults(results);
+    + (can('tasks.manage') ? requiredPickerFromResults(results) : '');
 }
 
 /* 从试扫结果里挑必需文件。
@@ -1047,7 +1098,9 @@ function requiredPickerFromResults(results) {
 /* 只改识别规则里的 requiredFiles，其余字段一律用详情里的原值回填——
    PUT 对未提供的字段取默认值，漏一个就是一次静默的配置重置。 */
 async function applyRequiredFiles(taskId, patterns) {
-  const detail = await api(`/api/v1/admin/backup-tasks/${taskId}`);
+  const current = opening();
+  const detail = await readTask(taskId);
+  if (!current()) return false;
   let cfg = {};
   try { cfg = JSON.parse(detail.recognizerConfig || '{}') || {}; } catch (e) { cfg = {}; }
   // 别名键一并清掉：requiredFiles 和 required 同时存在时，两个都会生效，含义不清。
@@ -1082,7 +1135,8 @@ async function applyRequiredFiles(taskId, patterns) {
       rowVersion: detail.rowVersion
     }
   });
-  await verifyStoredRecognizerConfig(sent, saved && saved.recognizerConfig);
+  if (current()) await verifyStoredRecognizerConfig(sent, saved && saved.recognizerConfig);
+  return true;
 }
 
 /* 第 0 步：在哪台机器上。
@@ -1095,16 +1149,20 @@ function chooseClient() {
   return new Promise(resolve => {
     let settled = false;
     const finish = value => { if (!settled) { settled = true; resolve(value); } };
-    const ov = openModal('新建备份任务 · 在哪台机器上',
+    const ov = openModal('新建备份任务 · 选择客户端',
       `${searchPickerHtml('task-client', { placeholder: '输入主机名或显示名搜索' })}
        <div class="hint" style="margin-top:8px">备份文件在这台机器上</div>`,
       { okText: '下一步', persistent: true });
 
-    const picker = initSearchPicker(ov, 'task-client', { search: searchClients });
+    const next = ov.querySelector('[data-ok]');
+    next.disabled = true;
+    const picker = initSearchPicker(ov, 'task-client', {
+      search: searchClients, clearOnInput: true, onChange: client => { next.disabled = !client; }
+    });
     ov.addEventListener('bm:dismiss', () => finish(null));
     ov.querySelector('[data-ok]').addEventListener('click', () => {
       const client = picker.selected();
-      if (!client) { toast('请先选择一台客户端', 'err'); return; }
+      if (next.disabled || !client) { toast('请先选择一台客户端', 'err'); return; }
       finish(client);
       closeModal(ov);
     });
@@ -1150,7 +1208,7 @@ function chooseSetupMode(client) {
       ${canBrowse ? '' : `<div class="hint" style="margin-top:12px">这台客户端的 Agent 版本是 ${esc(client.agentVersion || '未知')}，
         还不支持在界面上浏览目录。升级到 1.1.0 之后就能用了。</div>`}`;
 
-    const ov = openModal('新建备份任务 · 怎么找到备份目录', body, { okText: '下一步' });
+    const ov = openModal(`选择目录方式 · ${clientLabel(client)}`, body, { okText: '下一步' });
     ov.addEventListener('bm:dismiss', () => finish(null));
     ov.querySelector('[data-ok]').addEventListener('click', () => {
       const picked = ov.querySelector('input[name="mode"]:checked');
@@ -1178,7 +1236,7 @@ ACTIONS['tasks:create'] = async () => {
 
   let prefill = null;
   if (mode === 'browse') {
-    const outcome = await runDirectoryWizard(client.id);
+    const outcome = await runDirectoryWizard(client.id, clientLabel(client));
     if (outcome === null) return;
     if (outcome !== 'manual') {
       prefill = outcome;
@@ -1194,8 +1252,11 @@ ACTIONS['tasks:create'] = async () => {
     if (!template) return;
   }
 
+  const current = opening();
   const fields = await taskFormFields(null, template, prefill, client);
+  if (!current()) return;
   formModal('新建备份任务', fields, async vals => {
+    const active = opening();
     const body = taskFormValues(vals, null, prefill && prefill.recognizerConfig);
     body.clientId = client.id;
     const d = await api('/api/v1/admin/backup-tasks', { method: 'POST', body });
@@ -1203,6 +1264,11 @@ ACTIONS['tasks:create'] = async () => {
     LOADERS.tasks();
     // 必须 await：下面那句 confirmModal 会走 openModal，而 openModal 开头就是 closeModal()，
     // 不等的话这条提示会被下一个弹窗顶掉，等于没提示过。
+    if (!active()) {
+      if (d.recognizerConfig && diffRecognizerConfig(body.recognizerConfig, d.recognizerConfig).length)
+        toast(`${d.name} 已保存，请复核识别规则差异`, 'err');
+      return;
+    }
     await verifyStoredRecognizerConfig(body.recognizerConfig, d.recognizerConfig);
     // 建完立刻验证：这是唯一一个能在"等到需要恢复时才发现规则写错"之前发现问题的时机。
     // 走过向导的任务已经在快照上预演过一遍，就不必再问一次。
@@ -1214,14 +1280,20 @@ ACTIONS['tasks:create'] = async () => {
 };
 
 ACTIONS['tasks:edit'] = async id => {
+  const current = opening();
   const detail = await api(`/api/v1/admin/backup-tasks/${id}`);
-  const fields = await taskFormFields(detail);
+  if (!current()) return;
+  const fields = await taskFormFields(detail, null, null, { displayName: detail.clientDisplayName, hostname: detail.clientHostname });
+  if (!current()) return;
   formModal(`编辑任务：${detail.name}`, fields, async vals => {
+    const active = opening();
     const body = taskFormValues(vals, detail);
     body.rowVersion = detail.rowVersion;
     const d = await api(`/api/v1/admin/backup-tasks/${id}`, { method: 'PUT', body });
-    toast(`任务「${d.name}」已保存`, 'ok'); LOADERS.tasks(); LOADERS.todo?.();
-    await verifyStoredRecognizerConfig(body.recognizerConfig, d.recognizerConfig);
+    toast(`任务「${d.name}」已保存`, 'ok'); LOADERS.tasks?.(); LOADERS.todo?.();
+    if (active()) await verifyStoredRecognizerConfig(body.recognizerConfig, d.recognizerConfig);
+    else if (d.recognizerConfig && diffRecognizerConfig(body.recognizerConfig, d.recognizerConfig).length)
+      toast(`${d.name} 已保存，请复核识别规则差异`, 'err');
   }, '保存', taskFormOpts(detail.recognizerConfig));
 };
 
@@ -1237,7 +1309,9 @@ ACTIONS['tasks:test-recognition'] = async id => { await runRecognitionTest(id); 
 ACTIONS['tasks:last-recognition'] = async id => { await showLastRecognitionTest(id); };
 ACTIONS['tasks:backup-now'] = async id => { await runBackupNow(id); };
 ACTIONS['tasks:del'] = async id => {
-  if (!await confirmModal('删除该备份任务？此操作不可恢复。')) return;
+  const current = opening();
+  const task = await readTask(id);
+  if (!current() || !await confirmModal(`删除 ${task.clientHostname} 的「${task.name}」？此操作不可恢复。`)) return;
   await api(`/api/v1/admin/backup-tasks/${id}`, { method: 'DELETE' });
   toast('任务已删除', 'ok'); LOADERS.tasks();
 };
