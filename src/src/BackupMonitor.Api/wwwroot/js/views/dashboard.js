@@ -410,6 +410,30 @@ function focusKey(el) {
       (el.hasAttribute('data-retry-sources') ? 'retry' : el.className)]);
 }
 
+// 只在浏览器回到发起跳转的历史条目时恢复，不影响从侧栏新开的概览。
+function rememberOverview(view, link) {
+  const overview = {
+    panel: link.closest('[data-panel]')?.dataset.panel,
+    key: focusKey(link),
+    top: view.scrollTop,
+    expanded: [...view.querySelectorAll('details[open]')].map(el => el.dataset.key),
+    left: [...view.querySelectorAll('.matrix-scroll, .overview-table')].map(el => el.scrollLeft)
+  };
+  history.replaceState({ ...history.state, overview }, '');
+}
+
+function resumeOverview(view) {
+  const pos = history.state?.overview;
+  if (!pos || document.activeElement !== document.body) return;
+  for (const el of view.querySelectorAll('details[data-key]')) el.open = pos.expanded.includes(el.dataset.key);
+  view.querySelectorAll('.matrix-scroll, .overview-table').forEach((el, i) => { el.scrollLeft = pos.left[i] || 0; });
+  view.scrollTop = pos.top;
+  const panel = [...view.querySelectorAll('[data-panel]')].find(el => el.dataset.panel === pos.panel);
+  const target = [...panel?.querySelectorAll('a[href]') || []].find(el => focusKey(el) === pos.key);
+  // 轮询后对象可能已经消失，不把焦点交给同一行的新对象。
+  (target || panel?.querySelector('summary') || view.querySelector('[data-refresh-overview]'))?.focus({ preventScroll: true });
+}
+
 function restoreFocus(view, trigger) {
   if (!view.isConnected) return;
   let target = trigger;
@@ -561,6 +585,9 @@ export async function vDashboard() {
 
   view.refreshOverview = () => update();
   view.addEventListener('click', event => {
+    const link = event.target.closest('a[href^="#/"]');
+    if (link && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey)
+      rememberOverview(view, link);
     if (event.target.closest('[data-retry-sources]')) update(true);
     if (event.target.closest('[data-refresh-overview]')) update();
   });
@@ -579,4 +606,5 @@ export async function vDashboard() {
   }, 1000);
   App.freshnessTimer = timer;
   await update();
+  if (active()) resumeOverview(view);
 }

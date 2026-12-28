@@ -876,7 +876,11 @@ export function openDrawer({ title, bodyHtml, wide = false, onClose = null }) {
   dr.setAttribute('role', 'dialog'); dr.setAttribute('aria-modal', 'true');
   dr.innerHTML = `<div class="dhead"><h3>${esc(title)}</h3><button class="small" data-dclose aria-label="关闭抽屉">✕</button></div><div class="dbody">${bodyHtml}</div>`;
   document.body.appendChild(ov); document.body.appendChild(dr);
-  requestAnimationFrame(() => { ov.classList.add('open'); dr.classList.add('open'); });
+  requestAnimationFrame(() => {
+    if (drawerEl?.dr !== dr) return;
+    ov.classList.add('open');
+    dr.classList.add('open');
+  });
   ov.addEventListener('click', () => closeDrawer());
   dr.querySelector('[data-dclose]').addEventListener('click', () => closeDrawer());
   dr.addEventListener('keydown', trapTab);
@@ -889,6 +893,9 @@ export function closeDrawer(skipOnClose = false) {
   const { ov, dr } = drawerEl; drawerEl = null;
   document.removeEventListener('keydown', escCloseDrawer);
   const cb = drawerOnClose; drawerOnClose = null;
+  // 退场动画期间不能再接收点击、Tab 或保留焦点，尤其是浏览器后退时。
+  ov.inert = dr.inert = true;
+  if (dr.contains(document.activeElement)) document.activeElement.blur();
   ov.classList.remove('open'); dr.classList.remove('open');
   setTimeout(() => { ov.remove(); dr.remove(); }, 200);
   if (drawerRestore && drawerRestore.focus) drawerRestore.focus();

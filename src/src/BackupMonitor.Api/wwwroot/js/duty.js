@@ -124,6 +124,7 @@ function pollDuty(view, interval, load) {
   async function refresh() {
     if (!isCurrent(view)) return;
     clearTimeout(App.timer);
+    App.pendingPoll = null;
     const id = ++seq;
     const active = () => id === seq && isCurrent(view);
     const button = view.querySelector('[data-refresh]');

@@ -299,7 +299,8 @@ kbd{display:inline-flex;align-items:center;justify-content:center;min-width:22px
 .command-group-label{padding:var(--s-1) var(--s-4);font:600 var(--t-micro);letter-spacing:.04em;color:var(--text-faint)}
 .command-item{display:flex;align-items:center;justify-content:space-between;gap:var(--s-3);width:100%;min-height:36px;padding:var(--s-1) var(--s-4);border:0;border-radius:0;text-align:left;background:transparent}
 .command-item:hover,.command-item.is-active{background:var(--accent-weak);color:var(--text)}
-.command-item small{color:var(--text-muted);font:var(--t-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.command-item>span{min-width:0;overflow-wrap:anywhere;white-space:normal}
+.command-item small{flex-shrink:0;max-width:45%;color:var(--text-muted);font:var(--t-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .command-empty{padding:var(--s-6) var(--s-4);text-align:center;color:var(--text-muted);font:var(--t-sm)}
 .shortcut-list{display:grid;grid-template-columns:100px 1fr;gap:var(--s-2) var(--s-4);align-items:center}
 .shortcut-list div{display:contents}
