@@ -38,6 +38,7 @@ internal sealed class SetupForm : Form
         FormBorderStyle = FormBorderStyle.Sizable;
         AutoScroll = true;
         ShowIcon = true;
+        Icon = BrandIcon.ForWindow;
 
         var root = new TableLayoutPanel
         {

@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <path d="M64 7 111 27v32c0 31-18 51-47 62C35 110 17 90 17 59V27L64 7Z" fill="#0d2d52"/>
-  <path d="M64 18 99 33v26c0 24-13 40-35 50-22-10-35-26-35-50V33l35-15Z" fill="#f5fbff"/>
-  <path d="M36 45c0-4 4-7 8-7h34c4 0 8 3 8 7s-4 7-8 7H44c-4 0-8-3-8-7Zm0 13c0-4 4-7 8-7h34c4 0 8 3 8 7s-4 7-8 7H44c-4 0-8-3-8-7Zm0 13c0-4 4-7 8-7h34c4 0 8 3 8 7s-4 7-8 7H44c-4 0-8-3-8-7Z" fill="#25a9e0"/>
-  <circle cx="88" cy="86" r="21" fill="#fff" stroke="#16a05a" stroke-width="6"/>
-  <path d="m76 86 7 7 7-16 5 11h8" fill="none" stroke="#16a05a" stroke-linecap="round" stroke-linejoin="round" stroke-width="4"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">BackupMonitor</title>
+  <g id="leevun-mark">
+    <path fill="#FF790A" d="M27 29 L42 29 C46 29 48 30 50 35 L59 63 L80 30 C85 20 91 17 101 16 L117 14 L64 93 L49 93 Z"/>
+    <path fill="#FF790A" d="M3 116 C35 94 89 94 125 116 C84 104 45 104 3 116 Z"/>
+  </g>
 </svg>

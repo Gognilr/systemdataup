@@ -17,6 +17,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\..\assets\backupmonitor.ico" LogicalName="BackupMonitor.Brand.ico" />
+    <Compile Include="..\..\assets\BrandIcon.cs" Link="BrandIcon.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="BackupMonitor.Infrastructure.Tests" />
   </ItemGroup>
 

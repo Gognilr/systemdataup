@@ -66,6 +66,7 @@ internal sealed class SetupForm : Form
         FormBorderStyle = FormBorderStyle.Sizable;
         AutoScroll = true;
         ShowIcon = true;
+        Icon = BrandIcon.ForWindow;
 
         // 装完之后就不该再叫「安装」（实施方案 S1）。
         //

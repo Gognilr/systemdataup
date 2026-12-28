@@ -1,7 +1,5 @@
 ﻿using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using System.Text.Json;
 using BackupMonitor.Shared.Models.Agent;
@@ -596,31 +594,5 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private static string TruncateBalloon(string text, int maxLength) =>
         text.Length <= maxLength ? text : text[..Math.Max(0, maxLength - 3)] + "...";
 
-    private static Icon CreateStatusIcon(Color color)
-    {
-        using var bitmap = new Bitmap(16, 16);
-        using (var graphics = Graphics.FromImage(bitmap))
-        using (var brush = new SolidBrush(color))
-        using (var border = new Pen(Color.White, 1))
-        {
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            graphics.Clear(Color.Transparent);
-            graphics.FillEllipse(brush, 2, 2, 12, 12);
-            graphics.DrawEllipse(border, 2, 2, 12, 12);
-        }
-
-        var handle = bitmap.GetHicon();
-        try
-        {
-            using var icon = Icon.FromHandle(handle);
-            return (Icon)icon.Clone();
-        }
-        finally
-        {
-            DestroyIcon(handle);
-        }
-    }
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool DestroyIcon(IntPtr handle);
+    private static Icon CreateStatusIcon(Color color) => BrandIcon.WithStatus(color);
 }
