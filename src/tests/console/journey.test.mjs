@@ -86,7 +86,8 @@ for (const width of [1440, 2560]) {
     await p.keyboard.press('Escape');
     assert.ok(await focused(run));
     await p.goBack();
-    await p.locator('#vwrap tbody').waitFor();
+    // 后退时哈希先变，旧计划表仍可见。等任务列表完成渲染再检查焦点。
+    await p.locator('#view[data-duty="tasks"] #vwrap tbody').waitFor();
     assert.ok(await focused(link));
   });
 
