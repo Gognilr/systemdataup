@@ -269,6 +269,34 @@ public class MultiUnitPrecheckTests : IAsyncLifetime
         Assert.Contains("1 个没通过预检", command.ResultMessage);
     }
 
+    [Fact]
+    public async Task 旧客户端误报跨目录分卷齐全时服务端拒绝入库()
+    {
+        var (clientId, taskId) = await SeedClientTaskAsync();
+        var commandId = await SeedPrecheckCommandAsync(clientId, taskId);
+        await using var scope = _services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.BackupTasks.Where(t => t.Id == taskId).ExecuteUpdateAsync(s =>
+            s.SetProperty(t => t.RecognizerConfig, """{"volumeContinuity":true}"""));
+        var paths = new[] { "A/db.7z.001", "A/db.7z.003", "B/db.7z.001", "B/db.7z.002" };
+        var files = paths.Select(path => new PrecheckFileDto
+        {
+            RelativePath = path, SizeBytes = 4096, LastModifiedAt = FileTime,
+            Sha256 = Hex(SHA256.HashData(Encoding.UTF8.GetBytes(path)))
+        }).ToList();
+        var result = await scope.ServiceProvider.GetRequiredService<IAgentPrecheckService>()
+            .SubmitResultAsync(clientId, taskId, new SubmitPrecheckResultRequest
+            {
+                CommandId = commandId, CandidateKey = $"{taskId:N}:split", SourceRoot = @"D:\backup",
+                PrecheckStatus = "passed", Files = files, TotalFiles = files.Count,
+                TotalBytes = files.Sum(f => f.SizeBytes), ManifestHash = ManifestOf(files)
+            });
+        Assert.False(result.Accepted);
+        var candidate = await db.CandidateBackupSets.AsNoTracking().SingleAsync(c => c.TaskId == taskId);
+        Assert.Equal(PrecheckStatus.RequiredFileMissing, candidate.PrecheckStatus);
+        Assert.Contains("缺第 2 卷", candidate.FailureMessage);
+    }
+
     // ---------- 基础设施 ----------
 
     /// <summary><paramref name="status"/> 只在 <paramref name="passed"/> 为 false 时生效，默认 no_new_backup。</summary>

@@ -140,6 +140,8 @@ public class BackupTaskDeletionTests : IAsyncLifetime
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             Assert.False(await db.BackupTasks.AnyAsync(t => t.Id == taskId));
             Assert.False(await db.Commands.AnyAsync(c => c.TaskId == taskId));
+            // 最后一个任务原本为版本 1，删除后客户端也要能拉到空列表。
+            Assert.True(await db.Clients.Where(c => c.Id == clientId).Select(c => c.ConfigRevision).SingleAsync() > 1);
         }
     }
 
@@ -236,6 +238,21 @@ public class BackupTaskDeletionTests : IAsyncLifetime
         // 原先的提示是「请先处理保留策略」，那条路走不通（清完回收站行照样在）。
         // 现在必须指向一个真的能做到的动作。
         Assert.Contains("备份集", ex.Message);
+    }
+
+    [Fact]
+    public async Task 回收站里已锁定的副本阻止删除整个任务()
+    {
+        var (clientId, taskId) = await CreateTaskAsync();
+        var id = await SeedBackupSetAsync(clientId, taskId, BackupSetStatus.RecycleBin, null);
+        await using var scope = _services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.BackupSets.Where(s => s.Id == id).ExecuteUpdateAsync(x => x.SetProperty(s => s.Locked, true));
+        var service = scope.ServiceProvider.GetRequiredService<IBackupTaskService>();
+        var ex = await Assert.ThrowsAsync<BusinessException>(() => service.DeleteAsync(taskId));
+        Assert.Equal(409, ex.StatusCode);
+        Assert.True(await db.BackupSets.AnyAsync(s => s.Id == id && s.Locked));
+        Assert.True(await db.BackupTasks.AnyAsync(t => t.Id == taskId));
     }
 
     /// <summary>

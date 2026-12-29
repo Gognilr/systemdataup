@@ -575,13 +575,15 @@ public class AgentPrecheckService : IAgentPrecheckService
         // requiredFiles 的读取与匹配语义共用 RecognizerRules：这套判定原先在
         // Agent 扫描、服务端校验、配置向导三处各写了一份，任何一处改了都不会有人发现
         // 另外两处没改——而它们判的是同一件事「这份备份完整吗」。
-        var required = RecognizerRules.Parse(recognizerConfig).Required
+        var rules = RecognizerRules.Parse(recognizerConfig);
+        var required = rules.Required
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         var relativePaths = files.Select(file => file.RelativePath.Replace('\\', '/')).ToList();
         var missing = required.FirstOrDefault(pattern =>
             !relativePaths.Any(path => RecognizerRules.MatchesPath(path, pattern)));
-        return missing is null ? null : $"缺少 requiredFiles 文件：{missing}";
+        // 旧 Agent 可能把不同子目录的同名分卷混在一起计数。
+        return missing is null ? rules.FindVolumeGap(relativePaths) : $"缺少 requiredFiles 文件：{missing}";
     }
 
     private static bool IsSha256(string? value) =>
@@ -591,7 +593,7 @@ public class AgentPrecheckService : IAgentPrecheckService
     /// <summary>
     /// 推高客户端配置修订号，让下一次心跳把配置重新拉一遍。
     /// 口径与 MonitoredServiceAdminService 一致：取「任务版本最大值与当前修订号的较大者」再加一，
-    /// 保证 ComputeVersionAsync 的 max(任务版本, 修订号) 确实变大。
+    /// 保持旧版修订号递增规则，配置版本还会计入每个任务的版本。
     /// </summary>
     private async Task BumpConfigRevisionAsync(Guid clientId, CancellationToken ct)
     {

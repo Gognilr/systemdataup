@@ -247,12 +247,18 @@ public class UploadCommitWorker : BackgroundService
                 Directory.Delete(commitTemp, recursive: true);
             Directory.CreateDirectory(commitTemp);
 
+            // 仓库根的 manifest.json 留给系统。遇到同名业务文件或目录时，将整份
+            // 业务数据放在独立子目录，恢复仍按原始相对路径交付，避免覆盖暂存硬链接。
+            var prefix = session.Files.Any(f => string.Equals(
+                f.RelativePath.Split('/', '\\')[0], "manifest.json", StringComparison.OrdinalIgnoreCase))
+                ? "files/" : "";
+
             // 暂存文件进仓库：同卷 NTFS 建硬链接，否则复制
             var linkedFiles = 0;
             var copiedFiles = 0;
             foreach (var file in session.Files)
             {
-                var relativePath = file.RelativePath.Replace('/', Path.DirectorySeparatorChar);
+                var relativePath = (prefix + file.RelativePath).Replace('/', Path.DirectorySeparatorChar);
                 var target = PathSafety.ResolveUnderBase(commitTemp, relativePath)
                     ?? throw new BusinessException("INVALID_REQUEST", $"非法相对路径 {file.RelativePath}", 400);
 
@@ -348,7 +354,7 @@ public class UploadCommitWorker : BackgroundService
                 var manifestPath = Path.Combine(commitTemp, "manifest.json");
                 var manifestBytes = System.Text.Encoding.UTF8.GetBytes(manifestJson);
                 await using (var mf = new FileStream(
-                    manifestPath, FileMode.Create, FileAccess.Write, FileShare.None,
+                    manifestPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                     bufferSize: 4096, FileOptions.WriteThrough))
                 {
                     await mf.WriteAsync(manifestBytes, ct);
@@ -380,7 +386,7 @@ public class UploadCommitWorker : BackgroundService
                         // P2-9：源文件修改时间是备份的实质元数据，不能用入库时刻顶替
                         LastModifiedAt = file.CandidateFile?.LastModifiedAt ?? DateTime.UtcNow,
                         Sha256 = file.ServerSha256 ?? file.ExpectedSha256,
-                        RepositoryRelativePath = file.RelativePath,
+                        RepositoryRelativePath = prefix + file.RelativePath,
                         VerificationStatus = VerificationStatus.Verified
                     });
                 }

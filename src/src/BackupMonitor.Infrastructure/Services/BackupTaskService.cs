@@ -278,8 +278,17 @@ public class BackupTaskService : IBackupTaskService
         {
             await using var tx = await _db.Database.BeginTransactionAsync(ct);
 
+            // 锁住本任务和它的备份行，直到级联删除提交。并发还原或加锁先完成时必须重新判定。
+            var version = await _db.BackupTasks
+                .FromSqlInterpolated($"SELECT * FROM backup_tasks WHERE id = {taskId} FOR UPDATE")
+                .Select(t => t.ConfigVersion).SingleAsync(ct);
             var result = await CascadeDeleteTaskDependentsAsync(taskId, ct);
 
+            // 配置版本含任务版本之和，删除不能让客户端的心跳版本倒退。
+            await _db.Clients.Where(c => c.Id == task.ClientId)
+                .ExecuteUpdateAsync(u => u
+                    .SetProperty(c => c.ConfigRevision, c => c.ConfigRevision + version + 1)
+                    .SetProperty(c => c.RowVersion, c => c.RowVersion + 1), ct);
             _db.BackupTasks.Remove(task);
             await _db.SaveChangesAsync(ct);
 
@@ -333,12 +342,16 @@ public class BackupTaskService : IBackupTaskService
     /// </summary>
     private async Task<TaskCascadeResult> CascadeDeleteTaskDependentsAsync(Guid taskId, CancellationToken ct)
     {
-        // 走到这里剩下的备份集只可能是 recycle_bin / deleted（活着的已被守卫挡住）。
-        // 先取出来：物理目录要在删行之前清掉，删完行就再也不知道路径了。
         var setIds = await _db.BackupSets
-            .Where(s => s.TaskId == taskId)
-            .Select(s => new { s.Id, s.Status, s.RepositoryPath, s.BackupSetCode })
+            .FromSqlInterpolated($"SELECT * FROM backup_sets WHERE task_id = {taskId} ORDER BY id FOR UPDATE")
+            .Select(s => new { s.Id, s.Status, s.Locked, s.RepositoryPath, s.BackupSetCode })
             .ToListAsync(ct);
+        if (setIds.Any(s => BackupSetStatuses.Live.Contains(s.Status)))
+            throw new BusinessException("CONFLICT", "任务下还有可用的备份集，不能删除任务。", 409);
+        var now = DateTime.UtcNow;
+        if (setIds.Any(s => s.Locked) || await _db.BackupSets.AnyAsync(s => s.TaskId == taskId
+            && s.RetentionLocks.Any(l => l.Active && (l.ExpiresAt == null || l.ExpiresAt > now)), ct))
+            throw new BusinessException("CONFLICT", "任务下仍有已锁定的备份集，请先核对并解除保留锁。", 409);
 
         var unitIds = await _db.BusinessUnits
             .Where(u => u.TaskId == taskId)

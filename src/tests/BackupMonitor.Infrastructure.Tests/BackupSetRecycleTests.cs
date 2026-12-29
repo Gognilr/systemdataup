@@ -54,6 +54,21 @@ public class BackupSetRecycleTests : IAsyncLifetime
     public async Task DisposeAsync() => await _services.DisposeAsync();
 
     [Fact]
+    public async Task 清理先提交后旧的还原请求不能复活已删记录()
+    {
+        var (id, _) = await SeedAsync();
+        await using var scope = _services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var service = scope.ServiceProvider.GetRequiredService<IBackupSetService>();
+        await service.RecycleAsync(id);
+        // 同一作用域仍跟踪回收站里的版本，模拟另一连接在还原写回前已提交删除。
+        await db.BackupSets.Where(s => s.Id == id)
+            .ExecuteUpdateAsync(x => x.SetProperty(s => s.Status, BackupSetStatus.Deleted));
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.RestoreFromRecycleBinAsync(id));
+        Assert.True(await db.BackupSets.AnyAsync(s => s.Id == id && s.Status == BackupSetStatus.Deleted));
+    }
+
+    [Fact]
     public async Task 删除进回收站后可以还原()
     {
         var (setId, _) = await SeedAsync();

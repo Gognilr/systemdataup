@@ -528,6 +528,26 @@ public class SequentialExecutionWorkerTests : IAsyncLifetime
         Assert.Contains("没有留下任何上传会话", await ItemMessageAsync(runId, 0));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task 部分单元预检失败时计划不能报成功(bool committed)
+    {
+        var (planId, _) = await SeedPlanAsync(taskCount: 1, maxConcurrent: 1);
+        var runId = await TriggerAsync(planId);
+        await RunPassAsync();
+        var ids = await SucceedPrecheckAsync(runId, 0,
+            (PrecheckResultPayload.StatePassed, committed
+                ? PrecheckResultPayload.StateQueued : PrecheckResultPayload.StateNotDispatched),
+            (EnumMapping.ToSnakeCase(PrecheckStatus.RequiredFileMissing), null));
+        if (committed)
+            await SeedCommittedSessionAsync(runId, 0, ids[0], DateTime.UtcNow);
+
+        await RunPassAsync();
+        Assert.Equal(ExecutionItemStatus.Failed, (await ItemStatusesAsync(runId))[0]);
+        Assert.Contains("预检没通过", await ItemMessageAsync(runId, 0));
+    }
+
     // ---------- 基础设施 ----------
 
     /// <summary>

@@ -163,6 +163,16 @@ public sealed class VolumeArchiveTests : IDisposable
     // ---------- 扫描端：两侧共用同一段判定 ----------
 
     [Fact]
+    public void 同名分卷不能从其他目录借卷或借末卷()
+    {
+        var rules = RecognizerRules.Parse("""{"volumeContinuity":true}""");
+        Assert.Contains("缺第 2 卷", rules.FindVolumeGap(
+            ["A/db.7z.001", @"A\db.7z.003", "B/db.7z.001", "B/db.7z.002"]) ?? "");
+        Assert.Contains("缺末卷", rules.FindVolumeGap(["A/db.z01", "B/db.zip"]) ?? "");
+        Assert.Null(rules.FindVolumeGap(["A/db.z01", @"a\DB.zip", "B/db.z01", "B/db.zip"]));
+    }
+
+    [Fact]
     public void 扫描端缺卷时判必需文件缺失()
     {
         var rules = RecognizerRules.Parse("""{"volumeContinuity":true}""");

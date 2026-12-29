@@ -440,19 +440,24 @@ public sealed record RecognizerRules(
 
         foreach (var path in relativePaths)
         {
-            var name = FileNameOf(path);
+            // 一组分卷必须来自同一目录，末卷也按同一相对路径配对。
+            var normalized = path.Replace('\\', '/');
+            var offset = normalized.LastIndexOf('/') + 1;
+            var directory = normalized[..offset];
+            var name = normalized[offset..];
             var volume = FileNamePattern.ParseVolume(name);
             if (volume is not null)
             {
-                if (!groups.TryGetValue(volume.Value.Stem, out var set))
-                    groups[volume.Value.Stem] = set = [];
+                var key = directory + volume.Value.Stem;
+                if (!groups.TryGetValue(key, out var set))
+                    groups[key] = set = [];
                 set.Add(volume.Value.Index);
                 continue;
             }
 
             var tail = FileNamePattern.VolumeTailStem(name);
             if (tail is not null)
-                tails.Add(tail);
+                tails.Add(directory + tail);
         }
 
         foreach (var (stem, indices) in groups)

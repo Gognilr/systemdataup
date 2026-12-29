@@ -266,7 +266,7 @@ public class RetentionCleanupWorker : BackgroundService
         string repositoryRoot,
         CancellationToken ct)
     {
-        var expired = await db.BackupSets
+        var expired = await db.BackupSets.AsNoTracking()
             .Include(s => s.RetentionLocks)
             .Where(s => s.Status == BackupSetStatus.RecycleBin && s.RetentionUntil != null && s.RetentionUntil <= now)
             .ToListAsync(ct);
@@ -290,9 +290,25 @@ public class RetentionCleanupWorker : BackgroundService
 
             try
             {
-                DeleteRepositoryDirectory(set, repositoryRoot);
-                set.Status = BackupSetStatus.Deleted;
-                await db.SaveChangesAsync(ct);
+                // 列表只用于选候选项。写入时再次校验并持有行锁，避免清理过期快照。
+                // 删除目录失败时回滚，保留原来的重试与告警行为。
+                await using (var tx = await db.Database.BeginTransactionAsync(ct))
+                {
+                    var claimed = await db.BackupSets
+                        .Where(s => s.Id == set.Id && s.Status == BackupSetStatus.RecycleBin
+                            && s.RepositoryPath == set.RepositoryPath && s.RetentionUntil <= now && !s.Locked
+                            && !s.RetentionLocks.Any(l => l.Active && (l.ExpiresAt == null || l.ExpiresAt > now))
+                            && !db.RestoreRequests.Any(r => r.BackupSetId == s.Id
+                                && (r.Status == RestoreRequestStatus.Verifying
+                                    || r.Status == RestoreRequestStatus.Downloading
+                                    || (r.Status == RestoreRequestStatus.Ready && r.DownloadExpiresAt != null))))
+                        .ExecuteUpdateAsync(u => u.SetProperty(s => s.Status, BackupSetStatus.Deleted), ct);
+                    if (claimed == 0)
+                        continue;
+
+                    DeleteRepositoryDirectory(set, repositoryRoot);
+                    await tx.CommitAsync(CancellationToken.None);
+                }
 
                 await audit.RecordAsync("retention.delete", AuditResult.Success, "backup_set", set.Id,
                     afterData: JsonSerializer.Serialize(new { set.BackupSetCode, set.RepositoryPath }), ct: ct);

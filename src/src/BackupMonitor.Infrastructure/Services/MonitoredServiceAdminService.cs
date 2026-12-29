@@ -251,10 +251,7 @@ public class MonitoredServiceAdminService : IMonitoredServiceAdminService
     /// 推进客户端配置修订号。少了这一步，改动会存进库但永远到不了客户端：
     /// Agent 只在心跳里的 requiredConfigVersion 变大时才重新拉配置。
     ///
-    /// 必须越过「任务版本最大值」，而不是只比自己上一次大。生效版本取的是
-    /// max(任务版本, 修订号)：客户端有个任务停在 config_version=100 时，
-    /// 把修订号从 1 加到 2 完全不会改变生效版本，改动照样到不了客户端——
-    /// 这个洞正是本方法存在的理由，栽在它自己身上就太可惜了。
+    /// 保留旧版的修订号递增规则。配置版本由修订号和各个任务的版本相加得到。
     /// </summary>
     private async Task BumpConfigRevisionAsync(Core.Entities.Client.Client client, CancellationToken ct)
     {

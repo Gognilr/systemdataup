@@ -10,7 +10,7 @@ namespace BackupMonitor.Infrastructure.Services;
 /// <summary>Agent 配置同步服务（设计书 11.2）</summary>
 public interface IAgentConfigService
 {
-    /// <summary>客户端当前应持有的最新配置版本（任务表 config_version 最大值）</summary>
+    /// <summary>客户端当前应持有的最新配置版本。</summary>
     Task<long> GetRequiredVersionAsync(Guid clientId, CancellationToken ct = default);
 
     /// <summary>生成完整下发配置</summary>
@@ -35,30 +35,21 @@ public class AgentConfigService : IAgentConfigService
         await ComputeVersionAsync(clientId, ct);
 
     /// <summary>
-    /// 配置版本 = 任务版本最大值 与 客户端配置修订号 的较大者。
-    ///
-    /// 只看任务版本的话，监控服务定义的变更推不动版本号，Agent 就不会重新拉配置——
-    /// 新增的关键服务永远到不了客户端，且没有任何报错；客户端一个任务都没有时
-    /// 版本恒为 0，问题更彻底。两个数都是单调递增的，取 max 仍然单调。
+    /// 每个任务从 1 开始独立递增。求和才能让新增任务和低版本任务的修改都可见。
+    /// 删除任务时把它的版本转入客户端修订号，避免回退。两部分必须在同一快照中读取。
     /// </summary>
-    private async Task<long> ComputeVersionAsync(Guid clientId, CancellationToken ct)
-    {
-        var taskVersion = await _db.BackupTasks
-            .Where(t => t.ClientId == clientId)
-            .Select(t => (long?)t.ConfigVersion)
-            .MaxAsync(ct) ?? 0;
-
-        var revision = await _db.Clients
+    private Task<long> ComputeVersionAsync(Guid clientId, CancellationToken ct) =>
+        _db.Clients
             .Where(c => c.Id == clientId)
-            .Select(c => (long?)c.ConfigRevision)
-            .FirstOrDefaultAsync(ct) ?? 0;
-
-        return Math.Max(taskVersion, revision);
-    }
+            .Select(c => c.ConfigRevision + _db.BackupTasks
+                .Where(t => t.ClientId == c.Id).Sum(t => t.ConfigVersion))
+            .FirstOrDefaultAsync(ct);
 
     public async Task<AgentConfigResponse> GetConfigAsync(Guid clientId, long currentVersion, CancellationToken ct = default)
     {
-        var tasks = await _db.BackupTasks
+        // 先读版本，避免并发编辑把旧任务列表标成最新，错过下一次心跳刷新。
+        var version = await ComputeVersionAsync(clientId, ct);
+        var tasks = await _db.BackupTasks.AsNoTracking()
             .Where(t => t.ClientId == clientId)
             .OrderBy(t => t.Priority).ThenBy(t => t.CreatedAt)
             .ToListAsync(ct);
@@ -79,10 +70,6 @@ public class AgentConfigService : IAgentConfigService
             .Where(d => d.ClientId == clientId && d.Enabled)
             .OrderBy(d => d.ServiceName)
             .ToListAsync(ct);
-
-        // 与 GetRequiredVersionAsync 必须用同一个算法：这里算小了，Agent 存下的版本
-        // 会永远低于心跳要求的版本，于是每一次心跳都触发一次全量配置拉取。
-        var version = await ComputeVersionAsync(clientId, ct);
 
         var fingerprints = await LoadQuickFingerprintsAsync(tasks.Select(t => t.Id).ToList(), ct);
 

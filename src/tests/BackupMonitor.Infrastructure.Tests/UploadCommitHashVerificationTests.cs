@@ -48,6 +48,24 @@ public class UploadCommitHashVerificationTests : IDisposable
     }
 
     [Fact]
+    public async Task 根目录同名清单保留原件与系统清单()
+    {
+        await using var sp = BuildServices();
+        var (sessionId, _) = await SeedVerifyingSessionAsync(sp, name: "manifest.json");
+        await CommitAsync(sp, sessionId);
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var set = await db.BackupSets.AsNoTracking().Include(s => s.Files)
+            .SingleAsync(s => s.UploadSessionId == sessionId);
+        var file = Assert.Single(set.Files);
+        Assert.Equal("manifest.json", file.RelativePath);
+        var path = Path.Combine(set.RepositoryPath!, file.RepositoryRelativePath);
+        Assert.Equal(Payload, await File.ReadAllBytesAsync(path));
+        Assert.NotEqual(path, set.ManifestPath);
+        Assert.Contains(set.BackupSetCode, await File.ReadAllTextAsync(set.ManifestPath!));
+    }
+
+    [Fact]
     public async Task 哈希一致时入库并置为已校验()
     {
         await using var sp = BuildServices();
@@ -178,12 +196,12 @@ public class UploadCommitHashVerificationTests : IDisposable
 
     /// <summary>走真实上传协议造一个 verifying 状态、暂存文件齐备的会话。</summary>
     private async Task<(Guid SessionId, Guid FileId)> SeedVerifyingSessionAsync(
-        ServiceProvider sp, string? declaredSha = null)
+        ServiceProvider sp, string? declaredSha = null, string name = "db.bak")
     {
         await using var scope = sp.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var svc = scope.ServiceProvider.GetRequiredService<IUploadSessionService>();
-        var (clientId, candidateId) = await SeedAsync(db);
+        var (clientId, candidateId) = await SeedAsync(db, name);
 
         var created = await svc.CreateSessionAsync(clientId, new CreateUploadSessionRequest
         {
@@ -211,7 +229,7 @@ public class UploadCommitHashVerificationTests : IDisposable
         return (created.UploadSessionId, fileId);
     }
 
-    private static async Task<(Guid ClientId, Guid CandidateId)> SeedAsync(AppDbContext db)
+    private static async Task<(Guid ClientId, Guid CandidateId)> SeedAsync(AppDbContext db, string name)
     {
         var now = DateTime.UtcNow;
         var suffix = Guid.NewGuid().ToString("N");
@@ -257,8 +275,8 @@ public class UploadCommitHashVerificationTests : IDisposable
                 new CandidateFile
                 {
                     Id = Guid.NewGuid(),
-                    RelativePath = "db.bak",
-                    FileName = "db.bak",
+                    RelativePath = name,
+                    FileName = name,
                     SizeBytes = Payload.Length,
                     LastModifiedAt = now,
                     Sha256 = FullHash(),

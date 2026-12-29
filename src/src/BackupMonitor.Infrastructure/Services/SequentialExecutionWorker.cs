@@ -321,6 +321,14 @@ public class SequentialExecutionWorker : BackgroundService
         var committed = sessions.Count(s => s.Status == UploadStatus.Committed);
         if (committed == sessions.Count)
         {
+            // 预检不通过的单元根本没有上传会话。正常单元传完也不能替它们报成功。
+            var failure = PrecheckFailure(command.ResultPayload);
+            if (failure is not null)
+            {
+                await FinishItemAsync(db, item, ExecutionItemStatus.Failed,
+                    $"{committed} 个单元已入库，{failure}", now, ct);
+                return;
+            }
             await FinishItemAsync(db, item, ExecutionItemStatus.Succeeded,
                 sessions.Count == 1 ? "备份已入库" : $"{sessions.Count} 个单元全部入库", now, ct);
             return;
@@ -378,11 +386,7 @@ public class SequentialExecutionWorker : BackgroundService
                 return (ExecutionItemStatus.Succeeded,
                     entries.Count == 1 ? "这次没有新备份" : $"{entries.Count} 个单元这次都没有新备份");
 
-            var reasons = string.Join("；", entries
-                .Where(e => e.Status != noNew)
-                .GroupBy(e => e.Status)
-                .Select(g => $"{DescribePrecheckStatus(g.Key)} {g.Count()} 个"));
-            return (ExecutionItemStatus.Failed, $"预检没通过：{reasons}");
+            return (ExecutionItemStatus.Failed, PrecheckFailure(command.ResultPayload));
         }
 
         // 通过了、但一个上传都没下发出去。等下去也不会有会话，如实写清楚是哪一种。
@@ -392,6 +396,9 @@ public class SequentialExecutionWorker : BackgroundService
             or PrecheckResultPayload.StateAlreadyRunning).ToList();
         if (live.Count == 0)
         {
+            if (PrecheckFailure(command.ResultPayload) is { } failure)
+                return (ExecutionItemStatus.Failed, failure);
+
             if (passed.All(e => e.UploadState == PrecheckResultPayload.StateAlreadyDone))
                 return (ExecutionItemStatus.Succeeded,
                     passed.Count == 1 ? "这一份之前已经传完入库" : $"{passed.Count} 个单元之前都已传完入库");
@@ -445,6 +452,17 @@ public class SequentialExecutionWorker : BackgroundService
         }
 
         return null;
+    }
+
+    private static string? PrecheckFailure(string? payload)
+    {
+        var noNew = EnumMapping.ToSnakeCase(PrecheckStatus.NoNewBackup);
+        var reasons = PrecheckResultPayload.Entries(payload)
+            .Where(e => e.Status != PrecheckResultPayload.StatePassed && e.Status != noNew)
+            .GroupBy(e => e.Status)
+            .Select(g => $"{DescribePrecheckStatus(g.Key)} {g.Count()} 个");
+        var summary = string.Join("；", reasons);
+        return summary.Length == 0 ? null : $"预检没通过：{summary}";
     }
 
     /// <summary>清单里存的是 snake_case，写进「说明」的要是人话。认不出来就原样放过去。</summary>

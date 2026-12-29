@@ -298,7 +298,8 @@ public class BackupSetConfiguration : IEntityTypeConfiguration<BackupSet>
         builder.Property(e => e.SourceCandidateId).HasColumnName("source_candidate_id");
         builder.Property(e => e.UploadSessionId).HasColumnName("upload_session_id");
         builder.Property(e => e.BackupSetCode).HasColumnName("backup_set_code").HasMaxLength(255).IsRequired();
-        builder.Property(e => e.Status).HasColumnName("status");
+        // 清理先提交时，旧快照上的加锁或还原必须冲突，不能把已删除的记录写回可用。
+        builder.Property(e => e.Status).HasColumnName("status").IsConcurrencyToken();
         builder.Property(e => e.BackupBusinessTime).HasColumnName("backup_business_time");
         builder.Property(e => e.DiscoveredAt).HasColumnName("discovered_at");
         builder.Property(e => e.UploadedAt).HasColumnName("uploaded_at");

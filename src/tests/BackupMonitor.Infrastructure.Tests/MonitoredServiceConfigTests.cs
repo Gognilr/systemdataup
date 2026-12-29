@@ -73,6 +73,38 @@ public class MonitoredServiceConfigTests
         return client.Id;
     }
 
+    [Fact]
+    public async Task 新增和修改低版本任务都能触发客户端刷新()
+    {
+        await using var provider = BuildServices();
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var config = scope.ServiceProvider.GetRequiredService<IAgentConfigService>();
+        var clientId = await CreateClientAsync(scope, $"task-{Guid.NewGuid():N}"[..20]);
+        BackupTask TaskAt(string name, long version) => new()
+        {
+            Id = Guid.NewGuid(), ClientId = clientId, Name = name, ApplicationName = "SQLServer",
+            SourcePath = @"D:\" + name, RecognizerType = RecognizerType.MultiFileSet,
+            TaskMode = TaskMode.Automatic, Enabled = true, ConfigVersion = version,
+            CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
+        };
+        db.BackupTasks.Add(TaskAt("A", 10));
+        await db.SaveChangesAsync();
+        var first = await config.GetRequiredVersionAsync(clientId);
+        var second = TaskAt("B", 1);
+        db.BackupTasks.Add(second);
+        await db.SaveChangesAsync();
+        var added = await config.GetRequiredVersionAsync(clientId);
+        Assert.True(added > first);
+        second.SourcePath = @"D:\B2";
+        second.ConfigVersion++;
+        await db.SaveChangesAsync();
+        var updated = await config.GetConfigAsync(clientId, added);
+        Assert.True(updated.Version > added);
+        Assert.Equal(updated.Version, await config.GetRequiredVersionAsync(clientId));
+        Assert.Contains(updated.Tasks, t => t.SourcePath == second.SourcePath);
+    }
+
     /// <summary>
     /// 加一条监控，Agent 必须能感知到配置变了。
     ///
